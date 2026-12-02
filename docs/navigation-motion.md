@@ -17,10 +17,10 @@ The reference's relevant design principle is carrying a recognizable visual subj
 
 ## Phase 1 behavior
 
-- Each visited tab owns one page wrapper for the activity lifetime. Only views participating in the transition are attached. At rest, one page is attached and the navigation animator holds no listeners or target. Settings changes invalidate cached pages when returning. Live refresh callbacks belong to the logically selected page immediately on tap.
-- FULL uses a short translation along the physical menu axis. Reversing the tab order reverses travel. REDUCED uses a 100 ms fade and an immediate selection marker. OFF, system animation scale zero and touch exploration switch immediately. Android applies the system duration scale to the standard animator.
+- Each visited tab owns one reusable page wrapper. Memory pressure releases detached pages. At rest, one page is attached and the navigation animator holds no listeners or target. Settings changes invalidate cached pages when returning. Live refresh callbacks belong to the logically selected page immediately on tap.
+- FULL uses a short departure and arrival along the theme's menu axis. A measured destination takes over the viewport in one frame. Reversing the tab order reverses travel. REDUCED uses a 100 ms low-contrast shade fade and an immediate selection marker. OFF, system animation scale zero and touch exploration switch immediately. Android applies the system duration scale to the standard animator.
 - FULL requires the same fresh stationary-state evidence used for dashboard motion. With missing, stale or moving-vehicle data, the shell caps navigation at REDUCED. Tab selection and page builds still execute synchronously in all modes.
-- Page construction, text colors and layout are resolved outside animation updates. The short handover can draw multiple page roots after interrupted taps, bounded by the six actual tabs. At rest, detached cached views trade memory for lower revisit cost. History screens still pay their existing data-binding cost after database refresh.
+- Page construction, text colors and layout are resolved outside animation updates. At most two real page roots attach during handover and only one draws. A touch in the content pane immediately completes the handover before dispatch. Two consecutive clock intervals of at least 32 ms trigger an instant finish and a ten-second cooldown before retry. Detached cached views trade memory for lower revisit cost. History screens still pay their existing data-binding cost after database refresh.
 
 ## Theme compatibility
 

@@ -77,3 +77,8 @@ test "$(query "SELECT kwh FROM charges WHERE id='motion-qa-charge'")" = 7.25
 adb logcat -d -b crash >"$out/crash.log"
 if grep -q 'FATAL EXCEPTION' "$out/crash.log"; then cat "$out/crash.log"; exit 1; fi
 echo 'PASS signed Dev 7 update and background return with trip and charging records' | tee "$out/upgrade.txt"
+adb install -r baseline/*.apk
+launch
+test "$(query "SELECT distance_km FROM trips WHERE id='motion-qa-trip'")" = 12.5
+test "$(query "SELECT kwh FROM charges WHERE id='motion-qa-charge'")" = 7.25
+echo 'PASS signed in-place return to Dev 7 with both fixture records' | tee "$out/rollback.txt"

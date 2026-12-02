@@ -60,6 +60,9 @@ public class MainActivity extends Activity {
     private NavigationStrip navView;
     private final NavigationPage[] pages = new NavigationPage[6];
     private android.animation.ValueAnimator navigationAnimator;
+    private NavigationPage displayedPage;
+    private final android.graphics.drawable.ColorDrawable pageShade =
+            new android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK);
     private final SharedMotionController.NavigationBudget navigationBudget = new SharedMotionController.NavigationBudget();
     private String navigationTheme;
     private LinearLayout menuToggle;
@@ -535,7 +538,15 @@ public class MainActivity extends Activity {
             tabViews[i] = t;
         }
 
-        content = new FrameLayout(this);
+        content = new FrameLayout(this) {
+            @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+                if (navigationAnimator != null && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
+                    settleNavigation();
+                return super.dispatchTouchEvent(event);
+            }
+        };
+        pageShade.setAlpha(0);
+        content.setForeground(pageShade);
         content.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) {}
             @Override public void onViewDetachedFromWindow(View view) { settleNavigation(); }
@@ -788,14 +799,15 @@ public class MainActivity extends Activity {
         stopNavigationClock();
         if (navView == null || content == null) return;
         navView.position(tab);
+        pageShade.setAlpha(0);
         for (NavigationPage page : pages) {
             if (page == null || page.getParent() != content) continue;
             if (page != pages[tab] || overlay != null) content.removeView(page);
-            if (page.getLayerType() != View.LAYER_TYPE_NONE) page.setLayerType(View.LAYER_TYPE_NONE, null);
-            page.setAlpha(1f);
+            page.setVisibility(View.VISIBLE);
             page.setTranslationX(0);
             page.setTranslationY(0);
         }
+        displayedPage = overlay == null && pages[tab] != null && pages[tab].getParent() == content ? pages[tab] : null;
     }
 
     private void transitionTo(NavigationPage target, int previous, boolean changing) {
@@ -811,32 +823,27 @@ public class MainActivity extends Activity {
         boolean horizontal = profile.horizontal;
         float travel = mode == SharedMotionController.Mode.FULL
                 ? Integer.signum(tab - previous) * Ui.dp(this, profile.distanceDp) : 0;
+        NavigationPage source = displayedPage;
+        for (int i = content.getChildCount()-1; i >= 0; i--) {
+            NavigationPage page = (NavigationPage)content.getChildAt(i);
+            if (page != source && page != target) content.removeViewAt(i);
+            else page.current(page == target);
+        }
+        target.current(true);
         if (target.getParent() == null) {
-            target.setAlpha(mode == SharedMotionController.Mode.OFF ? 1f : 0f);
-            target.setTranslationX(horizontal ? travel : 0);
-            target.setTranslationY(horizontal ? 0 : travel);
+            target.setVisibility(View.INVISIBLE);
             content.addView(target);
         }
-        // Preserve drawing order when reversing into a still-visible page.
-        for (int i = 0; i < content.getChildCount(); i++) {
-            NavigationPage page = (NavigationPage)content.getChildAt(i);
-            page.current(page == target);
-            page.fromAlpha = page.getAlpha();
-            page.fromOffset = horizontal ? page.getTranslationX() : page.getTranslationY();
-        }
-        if (mode == SharedMotionController.Mode.OFF) {
+        if (mode == SharedMotionController.Mode.OFF || source == null) {
             settleNavigation();
             return;
         }
         float startPosition = navView.position();
+        float startOffset = horizontal ? source.getTranslationX() : source.getTranslationY();
+        int startShade = pageShade.getAlpha();
         if (mode == SharedMotionController.Mode.REDUCED) navView.position(tab);
         try {
             navigationBudget.begin();
-            for (int i = 0; i < content.getChildCount(); i++) {
-                // Render each subtree once for the handover. Alpha then composites a texture.
-                View page = content.getChildAt(i);
-                if (page.isHardwareAccelerated()) page.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-            }
             navigationAnimator = android.animation.ValueAnimator.ofFloat(0, 1);
             navigationAnimator.setDuration(profile.duration(mode));
             navigationAnimator.setInterpolator(new android.view.animation.DecelerateInterpolator(profile.deceleration));
@@ -848,14 +855,32 @@ public class MainActivity extends Activity {
                 }
                 float t = animation.getAnimatedFraction();
                 if (mode == SharedMotionController.Mode.FULL) navView.position(startPosition + (tab - startPosition) * t);
-                for (int i = 0; i < content.getChildCount(); i++) {
-                    NavigationPage page = (NavigationPage)content.getChildAt(i);
-                    boolean incoming = page == target;
-                    page.setAlpha(page.fromAlpha + ((incoming ? 1f : 0f) - page.fromAlpha) * t);
-                    float offset = page.fromOffset + ((incoming ? 0 : -travel) - page.fromOffset) * t;
-                    if (horizontal) page.setTranslationX(offset);
-                    else page.setTranslationY(offset);
+                // A brief departure and arrival share one opaque viewport. The already-measured
+                // destination takes over in the same frame, without blending two cockpit layers.
+                final float handoff = .36f;
+                float offset;
+                int shade;
+                int peakShade = mode == SharedMotionController.Mode.REDUCED ? 18 : 0;
+                if (source == target) {
+                    offset = startOffset * (1-t);
+                    shade = Math.round(startShade * (1-t));
+                } else if (t < handoff) {
+                    float leave = t / handoff;
+                    offset = startOffset + (-travel * .4f - startOffset) * leave;
+                    shade = Math.round(startShade + (peakShade - startShade) * leave);
+                } else {
+                    if (displayedPage != target) {
+                        source.setVisibility(View.INVISIBLE);
+                        target.setVisibility(View.VISIBLE);
+                        displayedPage = target;
+                    }
+                    float remaining = (1-t) / (1-handoff);
+                    offset = travel * remaining;
+                    shade = Math.round(peakShade * remaining);
                 }
+                if (horizontal) displayedPage.setTranslationX(offset);
+                else displayedPage.setTranslationY(offset);
+                if (shade != pageShade.getAlpha()) pageShade.setAlpha(shade);
             });
             navigationAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator animation) { settleNavigation(); }
@@ -873,6 +898,7 @@ public class MainActivity extends Activity {
             if (tab == TAB_CHARGE) saveChargeScroll();
         }
         settleNavigation();
+        displayedPage = null;
         content.removeAllViews();
     }
 

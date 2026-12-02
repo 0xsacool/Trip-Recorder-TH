@@ -9,7 +9,6 @@ import android.widget.FrameLayout;
 final class NavigationPage extends FrameLayout {
     Runnable refresh;
     boolean dirty = true;
-    float fromAlpha, fromOffset;
     private boolean current;
 
     NavigationPage(Context context) { super(context); }

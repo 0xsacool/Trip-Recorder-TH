@@ -87,12 +87,11 @@ public final class NavigationTest extends Instrumentation {
                 android.animation.ValueAnimator clock = (android.animation.ValueAnimator)field("navigationAnimator");
                 check(clock != null, "parked FULL clock");
                 clock.setCurrentPlayTime(45);
-                FrameLayout host = (FrameLayout)field("content");
-                View moving = host.getChildAt(host.getChildCount()-1);
-                float alpha = moving.getAlpha(), x = moving.getTranslationX(), y = moving.getTranslationY();
-                check(alpha > 0 && alpha < 1, "intermediate frame");
+                View moving = (View)field("displayedPage");
+                float x = moving.getTranslationX(), y = moving.getTranslationY();
+                check(x != 0 || y != 0, "intermediate frame");
                 tap(0);
-                check(moving.getAlpha() == alpha && moving.getTranslationX() == x
+                check(field("displayedPage") == moving && moving.getTranslationX() == x
                         && moving.getTranslationY() == y, "reverse from displayed frame");
                 return true;
             });
@@ -111,12 +110,11 @@ public final class NavigationTest extends Instrumentation {
                 });
                 SystemClock.sleep(35);
                 ui(() -> {
-                    FrameLayout host = (FrameLayout)field("content");
-                    View visible = host.getChildAt(host.getChildCount()-1);
-                    float alpha = visible.getAlpha(), x = visible.getTranslationX(), y = visible.getTranslationY();
+                    View visible = (View)field("displayedPage");
+                    float x = visible.getTranslationX(), y = visible.getTranslationY();
                     tap(4);
                     if (field("navigationAnimator") != null) {
-                        check(visible.getAlpha() == alpha && visible.getTranslationX() == x
+                        check(field("displayedPage") == visible && visible.getTranslationX() == x
                                 && visible.getTranslationY() == y, "interruption jumped");
                     }
                     tap(2);
@@ -142,6 +140,18 @@ public final class NavigationTest extends Instrumentation {
             check(activity.isFinishing() || activity.isDestroyed(), "Back during transition");
             android.util.Log.i("TripNavigationQA", "PASS " + theme);
         }
+        open(Prefs.THEME_CLASSIC, SharedMotionController.Mode.FULL);
+        for (String theme : Prefs.dashboardThemes()) {
+            ui(() -> {
+                ((View)field("settingButton")).performClick();
+                Prefs.setDashboardTheme(c, theme);
+                activity.onBackPressed();
+                check(((boolean) field("bottomNav")) != Prefs.THEME_CLASSIC.equals(theme), "navigation axis");
+                return true;
+            });
+            settled(0);
+        }
+        close();
         Prefs.setDashboardMenuMode(c, DashboardMenu.AUTO);
         open(Prefs.THEME_CLASSIC, SharedMotionController.Mode.FULL);
         SystemClock.sleep(DashboardMenu.AUTO_HIDE_MS + 650);
@@ -229,7 +239,12 @@ public final class NavigationTest extends Instrumentation {
 
     private void artwork() throws Exception {
         Context c = getTargetContext();
-        for (String theme : Prefs.dashboardThemes()) {
+        ArrayList<String> themes = new ArrayList<>(java.util.Arrays.asList(Prefs.dashboardThemes()));
+        themes.add("classic-light");
+        for (String variant : themes) {
+            boolean light = variant.equals("classic-light");
+            String theme = light ? Prefs.THEME_CLASSIC : variant;
+            Prefs.setAppearanceMode(c, light ? Appearance.LIGHT : Appearance.DARK);
             open(theme, SharedMotionController.Mode.OFF);
             ui(() -> { tap(2); return true; });
             waitForIdleSync();
@@ -238,7 +253,7 @@ public final class NavigationTest extends Instrumentation {
                 android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(strip.getWidth(),
                         strip.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
                 strip.draw(new android.graphics.Canvas(bitmap));
-                java.io.File file = new java.io.File(c.getExternalFilesDir(null), theme + ".png");
+                java.io.File file = new java.io.File(c.getExternalFilesDir(null), variant + ".png");
                 try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
                     check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out), "capture " + theme);
                 } finally { bitmap.recycle(); }
@@ -246,6 +261,7 @@ public final class NavigationTest extends Instrumentation {
             });
             close();
         }
+        Prefs.setAppearanceMode(c, Appearance.DARK);
     }
 
     @Override public void onStart() {
