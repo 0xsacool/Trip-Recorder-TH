@@ -50,7 +50,7 @@ final class PerformanceDashboard extends View {
     private long observedTripStart, resultsUntil;
     private boolean materialChanged;
     private boolean chargeSession, chargingActive, completedTrip;
-    private boolean motionSafe() {
+    static boolean motionSafe() {
         RecorderService.Live live = RecorderService.live;
         long now = System.currentTimeMillis();
         return live.running && live.driveWall > 0 && now >= live.driveWall

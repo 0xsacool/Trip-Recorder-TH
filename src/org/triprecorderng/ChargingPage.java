@@ -26,6 +26,7 @@ import java.util.Locale;
  */
 final class ChargingPage {
     interface Host {
+        void listBuilt(ListView list);
         List<Charge> charges();
 
         /** The trips: the energy of a session is estimated from how much a battery percent has taken so far. */
@@ -220,6 +221,7 @@ final class ChargingPage {
                 return dayCard(days.get(i), name);
             }
         });
+        host.listBuilt(list);
         return list;
     }
 

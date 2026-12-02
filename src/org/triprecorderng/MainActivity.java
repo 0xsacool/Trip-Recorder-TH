@@ -57,7 +57,10 @@ public class MainActivity extends Activity {
     private List<Charge> charges = new ArrayList<>();
 
     private FrameLayout content;
-    private View navView;
+    private NavigationStrip navView;
+    private final NavigationPage[] pages = new NavigationPage[6];
+    private android.animation.ValueAnimator navigationAnimator;
+    private String navigationTheme;
     private LinearLayout menuToggle;
     private MenuPanelIcon menuPanelIcon;
     private final DashboardMenu dashboardMenu = new DashboardMenu();
@@ -99,6 +102,7 @@ public class MainActivity extends Activity {
     private long lastLoad;
     // scroll position of the My Trips list, kept across the periodic refresh and the detail screen
     private ListView tripsList;
+    private ListView chargeList;
     private int tripsFirst;
     private int tripsTop;
 
@@ -137,6 +141,7 @@ public class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(android.content.res.Configuration config){
         super.onConfigurationChanged(config);
+        settleNavigation();
         refreshAppearance(false);
     }
 
@@ -192,6 +197,11 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         resumed = false;
+        settleNavigation();
+        appBar.animate().cancel();
+        appBar.setAlpha(1);
+        appBar.setTranslationY(0);
+        appBar.setVisibility(headerCollapsed ? View.GONE : View.VISIBLE);
         updateDashboardVisibility();
         ui.removeCallbacks(autoHideMenu);
         ui.removeCallbacks(ticker);
@@ -350,6 +360,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        settleNavigation();
         if (overlay != null) closeOverlay(); else super.onBackPressed();
     }
 
@@ -368,6 +379,9 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         trips = all;
                         charges = allCharges;
+                        for (int i = TAB_TRIPS; i <= TAB_CHARGE; i++) {
+                            if (pages[i] != null) pages[i].dirty = true;
+                        }
                         if (then != null) then.run();
                         else if (overlay == null && (tab == TAB_TRIPS || tab == TAB_ATTAIN
                                 || tab == TAB_STATS || tab == TAB_CHARGE)) renderCurrentTab();
@@ -483,7 +497,7 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.HORIZONTAL);
         column.addView(body, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        LinearLayout nav = new LinearLayout(this);
+        NavigationStrip nav = new NavigationStrip(this);
         nav.setOrientation(LinearLayout.VERTICAL);
         nav.setPadding(0, Ui.dp(this, 20), 0, 0);
         body.addView(nav, new LinearLayout.LayoutParams(Ui.dp(this, 260), -1));
@@ -511,12 +525,7 @@ public class MainActivity extends Activity {
             t.addView(label);
             t.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    if (idx != tab) {
-                        tripsFirst = 0;
-                        tripsTop = 0;
-                    }
-                    overlay = null;
-                    select(idx);
+                    if (idx != tab) select(idx);
                 }
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 52));
@@ -526,6 +535,10 @@ public class MainActivity extends Activity {
         }
 
         content = new FrameLayout(this);
+        content.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) { settleNavigation(); }
+        });
         content.setLayoutDirection(Ui.contentDirection()); // only the content area flips for Arabic
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -1, 1f);
         clp.setMargins(0, Ui.dp(this, 14), p24, p24);
@@ -623,68 +636,74 @@ public class MainActivity extends Activity {
     }
 
     private void select(int index) {
+        int previous = tab;
+        boolean changing = overlay == null && pages[previous] != null && previous != index;
+        if (previous == TAB_TRIPS) saveTripsScroll();
+        if (previous == TAB_CHARGE) saveChargeScroll();
         tab = index;
         overlay = null;
         setChrome(false);
         titleView.setText(appTitle());
-        int newAccent = Prefs.newThemeAccent(this);
-        for (int i = 0; i < tabViews.length; i++) {
-            boolean sel = i == index;
-            LinearLayout t = tabViews[i];
-            if(appearanceLight){
-                boolean sport=Prefs.sportTheme(this);
-                int accent=sport?new CockpitPalette(Prefs.dashboardTheme(this),true).accent():Kit.ACCENT;
-                t.setBackground(sel?Ui.round(sport?accent:Kit.ACCENT_SOFT,12,this):null);
-                int color=sel?(sport?0xffffffff:accent):Ui.TEXT_VALUE;
-                ((TextView)t.getChildAt(1)).setTextColor(color);
-                ((ImageView)t.getChildAt(0)).setColorFilter(color,PorterDuff.Mode.SRC_IN);
-                continue;
-            }
-            if (xtremeNav) {
-                t.setBackground(new XtremeTab(sel));
-            } else if (sel && newAccent != 0) {
-                GradientDrawable selected = new GradientDrawable();
-                selected.setColor(0xFF1B252F);
-                selected.setStroke(Ui.dp(this, 1), newAccent);
-                t.setBackground(selected);
-            } else if (sel && Prefs.grTheme(this)) {
-                android.graphics.drawable.Drawable[] layers = {
-                    new android.graphics.drawable.ColorDrawable(0xFF181818),
-                    new android.graphics.drawable.ColorDrawable(0xFFF01829)
-                };
-                android.graphics.drawable.LayerDrawable selected = new android.graphics.drawable.LayerDrawable(layers);
-                selected.setLayerInset(1, Ui.dp(this, 8), Ui.dp(this, 52), Ui.dp(this, 8), 0);
-                t.setBackground(selected);
-            } else if (sel && Prefs.typeRTheme(this)) {
-                GradientDrawable selected = new GradientDrawable();
-                selected.setColor(0xFF2C1115);
-                selected.setStroke(Ui.dp(this, 1), 0xFFD92235);
-                t.setBackground(selected);
-            } else {
-                t.setBackgroundResource(sel ? res("tab_selected_bg") : 0);
-            }
-            ((TextView) t.getChildAt(1)).setTextColor(xtremeNav ? 0xFFF5F5F5 : sel ? (newAccent != 0 ? newAccent : Ui.TEXT_SELECTED) : 0xCCFFFFFF);
-            ((ImageView) t.getChildAt(0)).setColorFilter(xtremeNav ? 0xFFF5F5F5 : sel ? (newAccent != 0 ? newAccent : 0xFFFFFFFF) : 0xCCFFFFFF,
-                    PorterDuff.Mode.SRC_IN);
+        String theme = Prefs.dashboardTheme(this);
+        int accent = Prefs.newThemeAccent(this);
+        if (!theme.equals(navigationTheme)) {
+            navigationTheme = theme;
+            navView.artwork(selectedArtwork(accent), xtremeNav && !appearanceLight ? new XtremeTab(false) : null);
         }
-        renderCurrentTab();
+        for (int i = 0; i < tabViews.length; i++) {
+            boolean selected = i == index;
+            LinearLayout button = tabViews[i];
+            button.setSelected(selected);
+            int textColor = appearanceLight ? (selected ? Kit.ACCENT : Ui.TEXT_VALUE)
+                    : xtremeNav ? 0xFFF5F5F5 : selected ? (accent != 0 ? accent : Ui.TEXT_SELECTED) : 0xCCFFFFFF;
+            int iconColor = appearanceLight || xtremeNav || !selected ? textColor : accent != 0 ? accent : 0xFFFFFFFF;
+            ((TextView)button.getChildAt(1)).setTextColor(textColor);
+            ((ImageView)button.getChildAt(0)).setColorFilter(iconColor, PorterDuff.Mode.SRC_IN);
+        }
+        transitionTo(preparePage(), previous, changing);
     }
 
-    /** Angular orange/graphite navigation tabs; the existing six real click targets remain intact. */
+    private android.graphics.drawable.Drawable selectedArtwork(int accent) {
+        if (appearanceLight) return Ui.round(Kit.ACCENT_SOFT, 12, this);
+        if (xtremeNav) return new XtremeTab(true);
+        if (accent != 0 || Prefs.typeRTheme(this)) {
+            GradientDrawable selected = new GradientDrawable();
+            selected.setColor(accent != 0 ? 0xFF1B252F : 0xFF2C1115);
+            selected.setStroke(Ui.dp(this, 1), accent != 0 ? accent : 0xFFD92235);
+            return selected;
+        }
+        if (Prefs.grTheme(this)) {
+            android.graphics.drawable.LayerDrawable selected = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[] {
+                        new android.graphics.drawable.ColorDrawable(0xFF181818),
+                        new android.graphics.drawable.ColorDrawable(0xFFF01829)
+                    });
+            selected.setLayerInset(1, Ui.dp(this, 8), Ui.dp(this, 52), Ui.dp(this, 8), 0);
+            return selected;
+        }
+        return getDrawable(res("tab_selected_bg"));
+    }
+
+    /** Angular orange/graphite artwork for the XTREME navigation strip. */
     private static final class XtremeTab extends android.graphics.drawable.Drawable {
         private final boolean active;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        private android.graphics.LinearGradient fill;
         XtremeTab(boolean active) { this.active = active; }
-        @Override public void draw(Canvas canvas) {
-            android.graphics.Rect b=getBounds();
+        @Override protected void onBoundsChange(android.graphics.Rect b) {
             float w=b.width(),h=b.height(),skew=Math.min(w*.12f,h*.22f);
-            if(w<=0 || h<=0) return;
-            android.graphics.Path path=new android.graphics.Path();
+            path.rewind();
+            if(w<=0 || h<=0) { fill=null; return; }
             path.moveTo(b.left+skew+2,b.top+2); path.lineTo(b.right-2,b.top+2);
             path.lineTo(b.right-skew-2,b.bottom-2); path.lineTo(b.left+2,b.bottom-2); path.close();
+            fill = new android.graphics.LinearGradient(0,b.top,0,b.bottom,
+                    active?0xFFFF9829:0xFF282B30, active?0xFFD74A00:0xFF090A0C, android.graphics.Shader.TileMode.CLAMP);
+        }
+        @Override public void draw(Canvas canvas) {
+            if (fill == null) return;
             paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new android.graphics.LinearGradient(0,b.top,0,b.bottom,
-                    active?0xFFFF9829:0xFF282B30, active?0xFFD74A00:0xFF090A0C, android.graphics.Shader.TileMode.CLAMP));
+            paint.setShader(fill);
             canvas.drawPath(path,paint); paint.setShader(null);
             paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.5f);paint.setColor(active?0xFFFFC277:0xFF55585D);
             canvas.drawPath(path,paint);
@@ -695,32 +714,145 @@ public class MainActivity extends Activity {
     }
 
     private void saveTripsScroll() {
-        if (tripsList == null || tripsList.getParent() == null) return;
+        if (tripsList == null || !tripsList.isAttachedToWindow() || tripsList.getChildCount() == 0) return;
         tripsFirst = tripsList.getFirstVisiblePosition();
         View c = tripsList.getChildAt(0);
         tripsTop = c == null ? 0 : c.getTop() - tripsList.getPaddingTop();
     }
 
+    private int chargeFirst, chargeTop;
+
+    private void saveChargeScroll() {
+        if (chargeList == null || !chargeList.isAttachedToWindow() || chargeList.getChildCount() == 0) return;
+        chargeFirst = chargeList.getFirstVisiblePosition();
+        chargeTop = chargeList.getChildAt(0).getTop() - chargeList.getPaddingTop();
+    }
+
+    private NavigationPage preparePage() {
+        NavigationPage page = pages[tab];
+        if (page == null) page = pages[tab] = new NavigationPage(this);
+        if (page.dirty) {
+            pageRefresh = null;
+            View body;
+            switch (tab) {
+                case TAB_THIS: body = thisTripPage(); break;
+                case TAB_TRIPS: saveTripsScroll(); tripsList = null; body = myTripsPage(); break;
+                case TAB_ATTAIN: body = attainmentPage(); break;
+                case TAB_CHARGE: saveChargeScroll(); chargeList = null; body = chargingPage(); break;
+                case TAB_TWEAKS: body = tweaksPage(); break;
+                default: body = statisticsPage(); break;
+            }
+            page.removeAllViews();
+            page.addView(body);
+            page.refresh = pageRefresh;
+            page.dirty = false;
+        } else {
+            pageRefresh = page.refresh;
+            if (pageRefresh != null) pageRefresh.run();
+        }
+        return page;
+    }
+
+    // A data refresh replaces only the selected tab's body, preserving its in-flight transform.
     private void renderCurrentTab() {
-        pageRefresh = null;
-        if (tab == TAB_TRIPS) saveTripsScroll();
-        content.removeAllViews();
-        switch (tab) {
-            case TAB_THIS: content.addView(thisTripPage()); break;
-            case TAB_TRIPS: content.addView(myTripsPage()); break;
-            case TAB_ATTAIN: content.addView(attainmentPage()); break;
-            case TAB_CHARGE: content.addView(chargingPage()); break;
-            case TAB_TWEAKS: content.addView(tweaksPage()); break;
-            default: content.addView(statisticsPage()); break;
+        if (overlay != null || pages[tab] == null) return;
+        pages[tab].dirty = true;
+        preparePage();
+    }
+
+    private void stopNavigationClock() {
+        if (navigationAnimator == null) return;
+        navigationAnimator.removeAllUpdateListeners();
+        navigationAnimator.removeAllListeners();
+        navigationAnimator.cancel();
+        navigationAnimator = null;
+    }
+
+    private void settleNavigation() {
+        stopNavigationClock();
+        if (navView == null || content == null) return;
+        navView.position(tab);
+        for (NavigationPage page : pages) {
+            if (page == null || page.getParent() != content) continue;
+            if (page != pages[tab] || overlay != null) content.removeView(page);
+            page.setAlpha(1f);
+            page.setTranslationX(0);
+            page.setTranslationY(0);
         }
     }
 
+    private void transitionTo(NavigationPage target, int previous, boolean changing) {
+        stopNavigationClock();
+        android.view.accessibility.AccessibilityManager accessibility =
+                (android.view.accessibility.AccessibilityManager)getSystemService(ACCESSIBILITY_SERVICE);
+        SharedMotionController.Mode mode = SharedMotionController.navigationMode(Prefs.motionMode(this),
+                changing && resumed && content.isLaidOut() && content.isAttachedToWindow()
+                        && android.animation.ValueAnimator.areAnimatorsEnabled(),
+                accessibility != null && accessibility.isTouchExplorationEnabled(), PerformanceDashboard.motionSafe());
+        SharedMotionController.NavigationProfile profile = Prefs.navigationProfile(navigationTheme);
+        boolean horizontal = bottomNav;
+        float travel = mode == SharedMotionController.Mode.FULL
+                ? Integer.signum(tab - previous) * Ui.dp(this, profile.distanceDp) : 0;
+        if (target.getParent() == null) {
+            target.setAlpha(mode == SharedMotionController.Mode.OFF ? 1f : 0f);
+            target.setTranslationX(horizontal ? travel : 0);
+            target.setTranslationY(horizontal ? 0 : travel);
+            content.addView(target);
+        }
+        // Preserve drawing order when reversing into a still-visible page.
+        for (int i = 0; i < content.getChildCount(); i++) {
+            NavigationPage page = (NavigationPage)content.getChildAt(i);
+            page.current(page == target);
+            page.fromAlpha = page.getAlpha();
+            page.fromOffset = horizontal ? page.getTranslationX() : page.getTranslationY();
+        }
+        if (mode == SharedMotionController.Mode.OFF) {
+            settleNavigation();
+            return;
+        }
+        float startPosition = navView.position();
+        if (mode == SharedMotionController.Mode.REDUCED) navView.position(tab);
+        try {
+            navigationAnimator = android.animation.ValueAnimator.ofFloat(0, 1);
+            navigationAnimator.setDuration(profile.duration(mode));
+            navigationAnimator.setInterpolator(new android.view.animation.DecelerateInterpolator(profile.deceleration));
+            navigationAnimator.addUpdateListener(animation -> {
+                float t = animation.getAnimatedFraction();
+                if (mode == SharedMotionController.Mode.FULL) navView.position(startPosition + (tab - startPosition) * t);
+                for (int i = 0; i < content.getChildCount(); i++) {
+                    NavigationPage page = (NavigationPage)content.getChildAt(i);
+                    boolean incoming = page == target;
+                    page.setAlpha(page.fromAlpha + ((incoming ? 1f : 0f) - page.fromAlpha) * t);
+                    float offset = page.fromOffset + ((incoming ? 0 : -travel) - page.fromOffset) * t;
+                    if (horizontal) page.setTranslationX(offset);
+                    else page.setTranslationY(offset);
+                }
+            });
+            navigationAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animation) { settleNavigation(); }
+            });
+            navigationAnimator.start();
+        } catch (RuntimeException failure) {
+            android.util.Log.w("TripNavigation", "Settling tab immediately", failure);
+            settleNavigation();
+        }
+    }
+
+    private void leaveTabs() {
+        if (overlay == null) {
+            if (tab == TAB_TRIPS) saveTripsScroll();
+            if (tab == TAB_CHARGE) saveChargeScroll();
+        }
+        settleNavigation();
+        content.removeAllViews();
+    }
+
     private void showOverlay(String which) {
+        leaveTabs();
         if ("settings".equals(which) && !"settings".equals(overlay)) SettingsPage.resetScroll();
         overlay = which;
         pageRefresh = null;
         setChrome(true);
-        content.removeAllViews();
         if ("settings".equals(which)) {
             titleView.setText(L.t("Setting"));
             content.addView(settingsPage());
@@ -731,6 +863,12 @@ public class MainActivity extends Activity {
     }
 
     private void closeOverlay() {
+        if ("settings".equals(overlay)) {
+            // Settings can change language, theme, currency, instrument choices or recorder options.
+            java.util.Arrays.fill(pages, null);
+            tripsList = chargeList = null;
+        }
+        content.removeAllViews();
         overlay = null;
         select(tab);
         refreshAppearance(false);
@@ -820,12 +958,11 @@ public class MainActivity extends Activity {
 
     // ---- trip detail -----------------------------------------------------------------------
     private void showDetail(final Trip t) {
-        saveTripsScroll();
+        leaveTabs();
         overlay = "detail";
         pageRefresh = null;
         setChrome(true);
         titleView.setText(L.t("Trip details"));
-        content.removeAllViews();
         content.addView(TripDetailPage.build(this, t));
         exportButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -861,6 +998,11 @@ public class MainActivity extends Activity {
     // ---- Charging --------------------------------------------------------------------------
     private View chargingPage() {
         return ChargingPage.build(this, new ChargingPage.Host() {
+            @Override public void listBuilt(ListView list) {
+                chargeList = list;
+                list.setSelectionFromTop(chargeFirst, chargeTop);
+            }
+
             @Override public List<Charge> charges() {
                 return charges;
             }
@@ -880,11 +1022,11 @@ public class MainActivity extends Activity {
     }
 
     private void showChargeDetail(final Charge c, double kwhPerPct) {
+        leaveTabs();
         overlay = "detail";
         pageRefresh = null;
         setChrome(true);
         titleView.setText(L.t("Charging details"));
-        content.removeAllViews();
         content.addView(ChargeDetailPage.build(this, c, kwhPerPct,()->{
             showChargeDetail(c,kwhPerPct);
             loadTrips(null);

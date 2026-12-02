@@ -162,6 +162,21 @@ final class Prefs {
         return new String[]{THEME_CLASSIC, THEME_GTR, THEME_NISMO, THEME_TYPE_R, THEME_GR, THEME_N, THEME_RS, THEME_TAYCAN, THEME_U9_XTREME, THEME_EVO_HYBRID};
     }
 
+    static SharedMotionController.NavigationProfile navigationProfile(String theme) {
+        switch (theme) {
+            case THEME_GTR: return SharedMotionController.NavigationProfile.GTR;
+            case THEME_NISMO: return SharedMotionController.NavigationProfile.NISMO;
+            case THEME_TYPE_R: return SharedMotionController.NavigationProfile.TYPE_R;
+            case THEME_GR: return SharedMotionController.NavigationProfile.GR;
+            case THEME_N: return SharedMotionController.NavigationProfile.N;
+            case THEME_RS: return SharedMotionController.NavigationProfile.RS;
+            case THEME_TAYCAN: return SharedMotionController.NavigationProfile.TAYCAN;
+            case THEME_U9_XTREME: return SharedMotionController.NavigationProfile.XTREME;
+            case THEME_EVO_HYBRID: return SharedMotionController.NavigationProfile.EVO;
+            default: return SharedMotionController.NavigationProfile.CLASSIC;
+        }
+    }
+
     private static boolean knownTheme(String value) {
         for (String key : dashboardThemes()) if (key.equals(value)) return true;
         return false;

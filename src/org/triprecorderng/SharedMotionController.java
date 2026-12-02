@@ -1,8 +1,27 @@
 package org.triprecorderng;
 
-/** UI-only, one-shot decorative startup policy. Never interpolates telemetry. */
+/** Presentation timing for the dashboard and shell. Never writes telemetry. */
 final class SharedMotionController {
     enum Mode { OFF, REDUCED, FULL }
+    static Mode navigationMode(Mode requested, boolean enabled, boolean touchExploration, boolean parked) {
+        if (!enabled || touchExploration || requested == Mode.OFF) return Mode.OFF;
+        return parked ? requested : Mode.REDUCED;
+    }
+
+    enum NavigationProfile {
+        CLASSIC(150, 4, 1f), GTR(150, 7, 1.5f), NISMO(140, 6, 1.4f),
+        TYPE_R(145, 6, 1.6f), GR(160, 6, 1.3f), N(155, 6, 1.4f),
+        RS(165, 5, 1.2f), TAYCAN(200, 8, 1.1f), XTREME(175, 7, 1.3f), EVO(150, 6, 1.4f);
+
+        final int duration, distanceDp;
+        final float deceleration;
+        NavigationProfile(int duration, int distanceDp, float deceleration) {
+            this.duration = duration;
+            this.distanceDp = distanceDp;
+            this.deceleration = deceleration;
+        }
+        int duration(Mode mode) { return mode == Mode.FULL ? duration : mode == Mode.REDUCED ? 100 : 0; }
+    }
     private boolean consumed;
     private long start = -1;
     private int duration;

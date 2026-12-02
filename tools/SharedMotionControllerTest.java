@@ -3,6 +3,15 @@ final class SharedMotionControllerTest {
     static void check(boolean b) { if (!b) throw new AssertionError(); }
     public static void main(String[] args) {
         for (SharedMotionController.Mode mode : SharedMotionController.Mode.values()) {
+            check(SharedMotionController.navigationMode(mode, false, false, true) == SharedMotionController.Mode.OFF);
+            check(SharedMotionController.navigationMode(mode, true, true, true) == SharedMotionController.Mode.OFF);
+            check(SharedMotionController.navigationMode(mode, true, false, true) == mode);
+            check(SharedMotionController.navigationMode(mode, true, false, false) != SharedMotionController.Mode.FULL);
+            for (SharedMotionController.NavigationProfile profile : SharedMotionController.NavigationProfile.values()) {
+                int ms = profile.duration(mode);
+                check(mode == SharedMotionController.Mode.FULL ? ms >= 140 && ms <= 220
+                        : mode == SharedMotionController.Mode.REDUCED ? ms >= 80 && ms <= 120 : ms == 0);
+            }
             SharedMotionController m = new SharedMotionController();
             m.begin(100, mode, 0, true);
             check(m.active() == (mode != SharedMotionController.Mode.OFF));
