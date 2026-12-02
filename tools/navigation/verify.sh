@@ -27,7 +27,7 @@ adb shell settings put global animator_duration_scale 1
 adb shell input keyevent 82
 pkg=org.triprecorderng.preview
 run_suite() {
-    adb shell am instrument -w -e suite "$1" "$pkg/org.triprecorderng.NavigationTest" | tee "$out/$2.txt"
+    adb shell am instrument -w -e suite "$1" -e revision "$revision" "$pkg/org.triprecorderng.NavigationTest" | tee "$out/$2.txt"
     grep -Fq 'result=PASS' "$out/$2.txt"
 }
 for revision in 1.1.0-dev.7 HEAD; do
@@ -39,8 +39,8 @@ for revision in 1.1.0-dev.7 HEAD; do
     (cd "$dir" && bash build.sh)
     adb install "$dir/TripRecorderNG.apk"
     run_suite profile "profile-$revision"
-    adb shell dumpsys gfxinfo "$pkg" framestats >"$out/gfx-$revision.txt"
-    adb shell dumpsys meminfo "$pkg" >"$out/memory-$revision.txt"
+    run_suite artwork "artwork-$revision"
+    adb pull "/sdcard/Android/data/$pkg/files/." "$out/tabs-$revision"
     if [[ "$revision" == HEAD ]]; then
         run_suite regression regression
         adb shell settings put global animator_duration_scale 0
@@ -48,6 +48,11 @@ for revision in 1.1.0-dev.7 HEAD; do
         adb shell settings put global animator_duration_scale 1
     fi
     adb uninstall "$pkg"
+done
+for png in "$out/tabs-1.1.0-dev.7/"*.png; do
+    name="$(basename "$png")"
+    cmp "$png" "$out/tabs-HEAD/$name"
+    echo "PASS $name" >>"$out/artwork-comparison.txt"
 done
 
 # Same-device replacement of the actual CI-signed product with two persistent fixture records.

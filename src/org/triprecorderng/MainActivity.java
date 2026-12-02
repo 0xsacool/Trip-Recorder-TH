@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
     private NavigationStrip navView;
     private final NavigationPage[] pages = new NavigationPage[6];
     private android.animation.ValueAnimator navigationAnimator;
+    private final SharedMotionController.NavigationBudget navigationBudget = new SharedMotionController.NavigationBudget();
     private String navigationTheme;
     private LinearLayout menuToggle;
     private MenuPanelIcon menuPanelIcon;
@@ -690,6 +691,7 @@ public class MainActivity extends Activity {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.Path path = new android.graphics.Path();
         private android.graphics.LinearGradient fill;
+        private int fillHeight;
         XtremeTab(boolean active) { this.active = active; }
         @Override protected void onBoundsChange(android.graphics.Rect b) {
             float w=b.width(),h=b.height(),skew=Math.min(w*.12f,h*.22f);
@@ -697,8 +699,11 @@ public class MainActivity extends Activity {
             if(w<=0 || h<=0) { fill=null; return; }
             path.moveTo(b.left+skew+2,b.top+2); path.lineTo(b.right-2,b.top+2);
             path.lineTo(b.right-skew-2,b.bottom-2); path.lineTo(b.left+2,b.bottom-2); path.close();
-            fill = new android.graphics.LinearGradient(0,b.top,0,b.bottom,
-                    active?0xFFFF9829:0xFF282B30, active?0xFFD74A00:0xFF090A0C, android.graphics.Shader.TileMode.CLAMP);
+            if (fill == null || fillHeight != b.height()) {
+                fillHeight = b.height();
+                fill = new android.graphics.LinearGradient(0,0,0,fillHeight,
+                        active?0xFFFF9829:0xFF282B30, active?0xFFD74A00:0xFF090A0C, android.graphics.Shader.TileMode.CLAMP);
+            }
         }
         @Override public void draw(Canvas canvas) {
             if (fill == null) return;
@@ -768,6 +773,17 @@ public class MainActivity extends Activity {
         navigationAnimator = null;
     }
 
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level < TRIM_MEMORY_RUNNING_LOW) return;
+        for (int i = 0; i < pages.length; i++) {
+            if (pages[i] == null || pages[i].getParent() != null) continue;
+            pages[i] = null;
+            if (i == TAB_TRIPS) tripsList = null;
+            if (i == TAB_CHARGE) chargeList = null;
+        }
+    }
+
     private void settleNavigation() {
         stopNavigationClock();
         if (navView == null || content == null) return;
@@ -775,6 +791,7 @@ public class MainActivity extends Activity {
         for (NavigationPage page : pages) {
             if (page == null || page.getParent() != content) continue;
             if (page != pages[tab] || overlay != null) content.removeView(page);
+            if (page.getLayerType() != View.LAYER_TYPE_NONE) page.setLayerType(View.LAYER_TYPE_NONE, null);
             page.setAlpha(1f);
             page.setTranslationX(0);
             page.setTranslationY(0);
@@ -787,6 +804,7 @@ public class MainActivity extends Activity {
                 (android.view.accessibility.AccessibilityManager)getSystemService(ACCESSIBILITY_SERVICE);
         SharedMotionController.Mode mode = SharedMotionController.navigationMode(Prefs.motionMode(this),
                 changing && resumed && content.isLaidOut() && content.isAttachedToWindow()
+                        && navigationBudget.available(android.os.SystemClock.uptimeMillis())
                         && android.animation.ValueAnimator.areAnimatorsEnabled(),
                 accessibility != null && accessibility.isTouchExplorationEnabled(), PerformanceDashboard.motionSafe());
         SharedMotionController.NavigationProfile profile = Prefs.navigationProfile(navigationTheme);
@@ -813,10 +831,21 @@ public class MainActivity extends Activity {
         float startPosition = navView.position();
         if (mode == SharedMotionController.Mode.REDUCED) navView.position(tab);
         try {
+            navigationBudget.begin();
+            for (int i = 0; i < content.getChildCount(); i++) {
+                // Render each subtree once for the handover. Alpha then composites a texture.
+                View page = content.getChildAt(i);
+                if (page.isHardwareAccelerated()) page.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            }
             navigationAnimator = android.animation.ValueAnimator.ofFloat(0, 1);
             navigationAnimator.setDuration(profile.duration(mode));
             navigationAnimator.setInterpolator(new android.view.animation.DecelerateInterpolator(profile.deceleration));
             navigationAnimator.addUpdateListener(animation -> {
+                if (!navigationBudget.frame(android.os.SystemClock.uptimeMillis())
+                        || (mode == SharedMotionController.Mode.FULL && !PerformanceDashboard.motionSafe())) {
+                    settleNavigation();
+                    return;
+                }
                 float t = animation.getAnimatedFraction();
                 if (mode == SharedMotionController.Mode.FULL) navView.position(startPosition + (tab - startPosition) * t);
                 for (int i = 0; i < content.getChildCount(); i++) {

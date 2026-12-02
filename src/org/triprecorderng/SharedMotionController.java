@@ -3,6 +3,23 @@ package org.triprecorderng;
 /** Presentation timing for the dashboard and shell. Never writes telemetry. */
 final class SharedMotionController {
     enum Mode { OFF, REDUCED, FULL }
+    /** A slow compositor can cost more than drawing the destination directly. No idle polling. */
+    static final class NavigationBudget {
+        private long lastFrame, retryAfter;
+        private int lateFrames;
+
+        boolean available(long now) { return now >= retryAfter; }
+        void begin() { lastFrame = 0; lateFrames = 0; }
+        boolean frame(long now) {
+            long gap = now - lastFrame;
+            if (lastFrame != 0 && gap >= 32) lateFrames++;
+            else if (gap > 0) lateFrames = 0;
+            lastFrame = now;
+            if (lateFrames < 2) return true;
+            retryAfter = now + 10000;
+            return false;
+        }
+    }
     static Mode navigationMode(Mode requested, boolean enabled, boolean touchExploration, boolean parked) {
         if (!enabled || touchExploration || requested == Mode.OFF) return Mode.OFF;
         return parked ? requested : Mode.REDUCED;

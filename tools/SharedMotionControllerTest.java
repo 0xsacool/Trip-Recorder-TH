@@ -2,6 +2,12 @@ package org.triprecorderng;
 final class SharedMotionControllerTest {
     static void check(boolean b) { if (!b) throw new AssertionError(); }
     public static void main(String[] args) {
+        SharedMotionController.NavigationBudget budget = new SharedMotionController.NavigationBudget();
+        budget.begin();
+        check(budget.frame(1000) && budget.frame(1016) && budget.frame(1049));
+        check(!budget.frame(1082) && !budget.available(11081) && budget.available(11082));
+        budget.begin();
+        check(budget.frame(11082) && budget.frame(11098));
         for (SharedMotionController.Mode mode : SharedMotionController.Mode.values()) {
             check(SharedMotionController.navigationMode(mode, false, false, true) == SharedMotionController.Mode.OFF);
             check(SharedMotionController.navigationMode(mode, true, true, true) == SharedMotionController.Mode.OFF);
