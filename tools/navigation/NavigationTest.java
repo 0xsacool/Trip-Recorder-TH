@@ -214,7 +214,7 @@ public final class NavigationTest extends Instrumentation {
         activity.getWindow().removeOnFrameMetricsAvailableListener(listener);
         worker.quitSafely();
         worker.join();
-        int pssKb = android.os.Debug.getPss();
+        long pssKb = android.os.Debug.getPss();
         close();
         Collections.sort(frames);
         Collections.sort(taps);

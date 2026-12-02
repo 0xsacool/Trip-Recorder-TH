@@ -808,7 +808,7 @@ public class MainActivity extends Activity {
                         && android.animation.ValueAnimator.areAnimatorsEnabled(),
                 accessibility != null && accessibility.isTouchExplorationEnabled(), PerformanceDashboard.motionSafe());
         SharedMotionController.NavigationProfile profile = Prefs.navigationProfile(navigationTheme);
-        boolean horizontal = bottomNav;
+        boolean horizontal = profile.horizontal;
         float travel = mode == SharedMotionController.Mode.FULL
                 ? Integer.signum(tab - previous) * Ui.dp(this, profile.distanceDp) : 0;
         if (target.getParent() == null) {

@@ -26,16 +26,21 @@ final class SharedMotionController {
     }
 
     enum NavigationProfile {
-        CLASSIC(150, 4, 1f), GTR(150, 7, 1.5f), NISMO(140, 6, 1.4f),
+        CLASSIC(150, 4, 1f, false), GTR(150, 7, 1.5f), NISMO(140, 6, 1.4f),
         TYPE_R(145, 6, 1.6f), GR(160, 6, 1.3f), N(155, 6, 1.4f),
         RS(165, 5, 1.2f), TAYCAN(200, 8, 1.1f), XTREME(175, 7, 1.3f), EVO(150, 6, 1.4f);
 
         final int duration, distanceDp;
         final float deceleration;
+        final boolean horizontal;
         NavigationProfile(int duration, int distanceDp, float deceleration) {
+            this(duration, distanceDp, deceleration, true);
+        }
+        NavigationProfile(int duration, int distanceDp, float deceleration, boolean horizontal) {
             this.duration = duration;
             this.distanceDp = distanceDp;
             this.deceleration = deceleration;
+            this.horizontal = horizontal;
         }
         int duration(Mode mode) { return mode == Mode.FULL ? duration : mode == Mode.REDUCED ? 100 : 0; }
     }
