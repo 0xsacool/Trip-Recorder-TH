@@ -9,15 +9,9 @@ final class SharedMotionControllerTest {
         budget.begin();
         check(budget.frame(11082) && budget.frame(11098));
         for (SharedMotionController.Mode mode : SharedMotionController.Mode.values()) {
-            check(SharedMotionController.navigationMode(mode, false, false, true) == SharedMotionController.Mode.OFF);
-            check(SharedMotionController.navigationMode(mode, true, true, true) == SharedMotionController.Mode.OFF);
-            check(SharedMotionController.navigationMode(mode, true, false, true) == mode);
-            check(SharedMotionController.navigationMode(mode, true, false, false) != SharedMotionController.Mode.FULL);
-            for (SharedMotionController.NavigationProfile profile : SharedMotionController.NavigationProfile.values()) {
-                int ms = profile.duration(mode);
-                check(mode == SharedMotionController.Mode.FULL ? ms >= 140 && ms <= 220
-                        : mode == SharedMotionController.Mode.REDUCED ? ms >= 80 && ms <= 120 : ms == 0);
-            }
+            check(!SharedMotionController.animateTabSelection(mode, true, true));
+            check(!SharedMotionController.animateTabSelection(mode, false, false));
+            check(SharedMotionController.animateTabSelection(mode, false, true) == (mode == SharedMotionController.Mode.FULL));
             SharedMotionController m = new SharedMotionController();
             m.begin(100, mode, 0, true);
             check(m.active() == (mode != SharedMotionController.Mode.OFF));

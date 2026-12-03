@@ -67,6 +67,9 @@ A session is recorded automatically while the car charges	Сессия запи�
 Turn on Vehicle data link in Setting: charging is read from the car through it	Включите «Канал данных автомобиля» в настройках: зарядка считывается с автомобиля через него
 Partial	Неполная
 Off	Выкл.
+Motion effects	Анимация интерфейса
+Reduced	Сокращённая
+Full	Полная
 Connected - helper running	Подключено — помощник работает
 Connecting...	Подключение...
 Waiting for the car to accept the request (tap Allow on the car screen if it asks)	Ожидание, пока автомобиль примет запрос (если он спросит, нажмите «Разрешить» на экране автомобиля)

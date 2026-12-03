@@ -60,6 +60,63 @@ public final class NavigationTest extends Instrumentation {
         tabs[i].performClick();
     }
 
+    private Object stripMethod(Object strip, String name) throws Exception {
+        java.lang.reflect.Method method = strip.getClass().getDeclaredMethod(name);
+        method.setAccessible(true);
+        return method.invoke(strip);
+    }
+
+    private void assertVisibleTab(int target) throws Exception {
+        FrameLayout content = (FrameLayout)field("content");
+        Object[] pages = (Object[])field("pages");
+        check((int)field("tab") == target && content.getChildCount() == 1
+                && content.getChildAt(0) == pages[target], "only the destination is attached");
+        View page = content.getChildAt(0);
+        check(page.getVisibility() == View.VISIBLE && page.getAlpha() == 1f
+                && page.getTranslationX() == 0f && page.getTranslationY() == 0f,
+                "destination stays still and opaque");
+        check(content.getForeground() == null, "no page shade");
+        check((int)stripMethod(field("navView"), "selectedIndex") == target, "artwork lands on the destination");
+        for (int i = 0; i < tabs.length; i++)
+            check(tabs[i].isSelected() == (i == target), "only the destination button is selected");
+        boolean toggleShown = ((View)field("menuToggle")).getVisibility() == View.VISIBLE;
+        check(toggleShown == (target == 0 && Prefs.dashboardMenuMode(getTargetContext()) != DashboardMenu.ALWAYS),
+                "dashboard toolbar agrees with the selected tab");
+    }
+
+    private void firstFrame(int target) throws Exception {
+        FutureTask<Void> frame = new FutureTask<>(() -> { assertVisibleTab(target); return null; });
+        ui(() -> {
+            tap(target);
+            View decor = activity.getWindow().getDecorView();
+            decor.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    decor.getViewTreeObserver().removeOnPreDrawListener(this);
+                    frame.run();
+                    return true;
+                }
+            });
+            return true;
+        });
+        frame.get(4, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private void assertGrUnderline(int target) throws Exception {
+        View strip = (View)field("navView");
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                strip.getWidth(), strip.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            strip.draw(new android.graphics.Canvas(bitmap));
+            for (int i = 0; i < tabs.length; i++) {
+                View button = tabs[i];
+                int pixel = bitmap.getPixel((button.getLeft() + button.getRight()) / 2, button.getBottom() - 1);
+                check((pixel == 0xFFF01829) == (i == target), "GR paints a red line only in the new tab");
+            }
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
     private void settled(int tab) throws Exception {
         SystemClock.sleep(280);
         ui(() -> {
@@ -80,54 +137,63 @@ public final class NavigationTest extends Instrumentation {
 
     private void exercise() throws Exception {
         Context c = getTargetContext();
+        Prefs.setDashboardMenuMode(c, DashboardMenu.TAP);
         for (String theme : Prefs.dashboardThemes()) {
             open(theme, SharedMotionController.Mode.FULL);
-            ui(() -> {
+                        ui(() -> {
                 tap(1);
+                assertVisibleTab(1);
                 android.animation.ValueAnimator clock = (android.animation.ValueAnimator)field("navigationAnimator");
-                check(clock != null, "parked FULL clock");
-                clock.setCurrentPlayTime(45);
-                View moving = (View)field("displayedPage");
-                float x = moving.getTranslationX(), y = moving.getTranslationY();
-                check(x != 0 || y != 0, "intermediate frame");
+                check(clock != null, "adjacent parked FULL clock");
+                clock.setCurrentPlayTime(30);
+                Object strip = field("navView");
+                float progress = (float)stripMethod(strip, "selectionProgress");
+                check(progress > 0f && progress < 1f, "selection is still expanding");
+                assertVisibleTab(1);
+                if (Prefs.THEME_GR.equals(theme)) assertGrUnderline(1);
                 tap(0);
-                check(field("displayedPage") == moving && moving.getTranslationX() == x
-                        && moving.getTranslationY() == y, "reverse from displayed frame");
+                assertVisibleTab(0);
+                check(Math.abs((float)stripMethod(strip, "selectionProgress") - progress) < .01f,
+                        "reversal starts from the current progress");
+                tap(5);
+                assertVisibleTab(5);
+                check(field("navigationAnimator") == null, "jump across tabs is instant");
                 return true;
             });
-            settled(0);
+            firstFrame(0);
             for (SharedMotionController.Mode mode : SharedMotionController.Mode.values()) {
                 Prefs.setMotionMode(c, mode);
                 for (int i = 1; i <= 6; i++) {
                     final int target = i % 6;
-                    ui(() -> { tap(target); return true; });
-                    settled(target);
+                    firstFrame(target);
                 }
                 ui(() -> {
                     tap(1);
-                    if (mode == SharedMotionController.Mode.OFF) check(field("navigationAnimator") == null, "OFF mode");
-                    return true;
-                });
-                SystemClock.sleep(35);
-                ui(() -> {
-                    View visible = (View)field("displayedPage");
-                    float x = visible.getTranslationX(), y = visible.getTranslationY();
+                    assertVisibleTab(1);
+                    if (mode != SharedMotionController.Mode.FULL)
+                        check(field("navigationAnimator") == null, "REDUCED and OFF are instant");
                     tap(4);
-                    if (field("navigationAnimator") != null) {
-                        check(field("displayedPage") == visible && visible.getTranslationX() == x
-                                && visible.getTranslationY() == y, "interruption jumped");
-                    }
-                    tap(2);
+                    assertVisibleTab(4);
+                    tap(3);
+                    assertVisibleTab(3);
                     tap(4);
+                    assertVisibleTab(4);
                     return true;
                 });
                 settled(4);
                 ui(() -> { tap(1); ((View)field("settingButton")).performClick(); activity.onBackPressed(); return true; });
                 settled(1);
-                ui(() -> { tap(0); return true; });
-                settled(0);
+                firstFrame(0);
             }
             ui(() -> {
+                RecorderService.live.speed = 18;
+                tabs[1].performClick();
+                assertVisibleTab(1);
+                check(field("navigationAnimator") == null, "moving vehicle selection is instant");
+                RecorderService.live.speed = 0;
+                RecorderService.live.driveWall = 0;
+                tabs[2].performClick();
+                check(field("navigationAnimator") == null, "unknown vehicle state selection is instant");
                 tap(3);
                 callActivityOnPause(activity);
                 check(field("navigationAnimator") == null, "pause");
@@ -135,10 +201,10 @@ public final class NavigationTest extends Instrumentation {
                 return true;
             });
             settled(3);
-            ui(() -> { tap(1); activity.onBackPressed(); return true; });
+            ui(() -> { tap(2); activity.onBackPressed(); return true; });
             waitForIdleSync();
             check(activity.isFinishing() || activity.isDestroyed(), "Back during transition");
-            android.util.Log.i("TripNavigationQA", "PASS " + theme);
+android.util.Log.i("TripNavigationQA", "PASS " + theme);
         }
         open(Prefs.THEME_CLASSIC, SharedMotionController.Mode.FULL);
         for (String theme : Prefs.dashboardThemes()) {
@@ -206,7 +272,6 @@ public final class NavigationTest extends Instrumentation {
         Handler handler = new Handler(worker.getLooper());
         activity.getWindow().addOnFrameMetricsAvailableListener(listener, handler);
         int[] sequence = {0,1,2,3,4,5,4,3,2,1};
-        boolean candidate = "HEAD".equals(args.getString("revision"));
         ArrayList<Long> taps = new ArrayList<>();
         int animated = 0;
         for (int round = 0; round < 6; round++) {
@@ -215,7 +280,7 @@ public final class NavigationTest extends Instrumentation {
                     long start = System.nanoTime();
                     tap(target);
                     taps.add(System.nanoTime() - start);
-                    return candidate && field("navigationAnimator") != null;
+                    return field("navigationAnimator") != null;
                 });
                 if (running) animated++;
                 SystemClock.sleep(270);

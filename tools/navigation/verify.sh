@@ -30,7 +30,8 @@ run_suite() {
     adb shell am instrument -w -e suite "$1" -e revision "$revision" "$pkg/org.triprecorderng.NavigationTest" | tee "$out/$2.txt"
     grep -Fq 'result=PASS' "$out/$2.txt"
 }
-for revision in 1.1.0-dev.7 HEAD; do
+baseline=1.1.0-dev.8
+for revision in "$baseline" HEAD; do
     dir="$work/$revision"
     mkdir -p "$dir"
     git archive "$revision" src res assets build.sh | tar -x -C "$dir"
@@ -49,7 +50,7 @@ for revision in 1.1.0-dev.7 HEAD; do
     fi
     adb uninstall "$pkg"
 done
-for png in "$out/tabs-1.1.0-dev.7/"*.png; do
+for png in "$out/tabs-$baseline/"*.png; do
     name="$(basename "$png")"
     cmp "$png" "$out/tabs-HEAD/$name"
     echo "PASS $name" >>"$out/artwork-comparison.txt"
@@ -76,9 +77,9 @@ test "$(query "SELECT distance_km FROM trips WHERE id='motion-qa-trip'")" = 12.5
 test "$(query "SELECT kwh FROM charges WHERE id='motion-qa-charge'")" = 7.25
 adb logcat -d -b crash >"$out/crash.log"
 if grep -q 'FATAL EXCEPTION' "$out/crash.log"; then cat "$out/crash.log"; exit 1; fi
-echo 'PASS signed Dev 7 update and background return with trip and charging records' | tee "$out/upgrade.txt"
+echo 'PASS signed Dev 8 update and background return with trip and charging records' | tee "$out/upgrade.txt"
 adb install -r baseline/*.apk
 launch
 test "$(query "SELECT distance_km FROM trips WHERE id='motion-qa-trip'")" = 12.5
 test "$(query "SELECT kwh FROM charges WHERE id='motion-qa-charge'")" = 7.25
-echo 'PASS signed in-place return to Dev 7 with both fixture records' | tee "$out/rollback.txt"
+echo 'PASS signed in-place return to Dev 8 with both fixture records' | tee "$out/rollback.txt"

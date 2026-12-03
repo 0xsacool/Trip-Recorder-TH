@@ -222,8 +222,8 @@ final class SettingsPage {
                                     host.rebuildSoon();
                                 })
                         .setNegativeButton(L.t("Cancel"), null).show());
-        final String[] motionChoices = {"Off", "Reduced", "Full"};
-        String motionTitle = Prefs.THEME_NISMO.equals(Prefs.dashboardTheme(c)) ? "Motion effects (NISMO GT3)" : "Motion effects (GT-R)";
+        final String[] motionChoices = {L.t("Off"), L.t("Reduced"), L.t("Full")};
+        String motionTitle = L.t("Motion effects");
         Kit.Row motion = action(motionTitle, motionChoices[Prefs.motionMode(c).ordinal()],
                 L.t("Change"), false, v -> new AlertDialog.Builder(c)
                         .setTitle(motionTitle)

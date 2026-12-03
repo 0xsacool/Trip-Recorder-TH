@@ -20,29 +20,21 @@ final class SharedMotionController {
             return false;
         }
     }
-    static Mode navigationMode(Mode requested, boolean enabled, boolean touchExploration, boolean parked) {
-        if (!enabled || touchExploration || requested == Mode.OFF) return Mode.OFF;
-        return parked ? requested : Mode.REDUCED;
+    static boolean animateTabSelection(Mode requested, boolean touchExploration, boolean parked) {
+        return requested == Mode.FULL && !touchExploration && parked;
     }
 
     enum NavigationProfile {
-        CLASSIC(150, 4, 1f, false), GTR(150, 7, 1.5f), NISMO(140, 6, 1.4f),
-        TYPE_R(145, 6, 1.6f), GR(160, 6, 1.3f), N(155, 6, 1.4f),
-        RS(165, 5, 1.2f), TAYCAN(200, 8, 1.1f), XTREME(175, 7, 1.3f), EVO(150, 6, 1.4f);
+        CLASSIC(95, 1f), GTR(95, 1.5f), NISMO(90, 1.4f),
+        TYPE_R(90, 1.6f), GR(100, 1.3f), N(95, 1.4f),
+        RS(100, 1.2f), TAYCAN(115, 1.1f), XTREME(105, 1.3f), EVO(95, 1.4f);
 
-        final int duration, distanceDp;
+        final int duration;
         final float deceleration;
-        final boolean horizontal;
-        NavigationProfile(int duration, int distanceDp, float deceleration) {
-            this(duration, distanceDp, deceleration, true);
-        }
-        NavigationProfile(int duration, int distanceDp, float deceleration, boolean horizontal) {
+        NavigationProfile(int duration, float deceleration) {
             this.duration = duration;
-            this.distanceDp = distanceDp;
             this.deceleration = deceleration;
-            this.horizontal = horizontal;
         }
-        int duration(Mode mode) { return mode == Mode.FULL ? duration : mode == Mode.REDUCED ? 100 : 0; }
     }
     private boolean consumed;
     private long start = -1;

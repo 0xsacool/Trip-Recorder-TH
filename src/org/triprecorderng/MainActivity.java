@@ -60,9 +60,6 @@ public class MainActivity extends Activity {
     private NavigationStrip navView;
     private final NavigationPage[] pages = new NavigationPage[6];
     private android.animation.ValueAnimator navigationAnimator;
-    private NavigationPage displayedPage;
-    private final android.graphics.drawable.ColorDrawable pageShade =
-            new android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK);
     private final SharedMotionController.NavigationBudget navigationBudget = new SharedMotionController.NavigationBudget();
     private String navigationTheme;
     private LinearLayout menuToggle;
@@ -282,7 +279,7 @@ public class MainActivity extends Activity {
         if (TelemetryPicker.isOpen() || !hasWindowFocus()) { restartMenuTimer(); return; }
         if (headerMenu.schedule(resumed,tab==TAB_THIS,overlay!=null)) {
             headerMenu.hideAutomatically();
-            applyHeader();
+            applyHeader(true);
         }
         if (dashboardMenu.schedule(resumed, tab == TAB_THIS, overlay != null)) {
             dashboardMenu.hideAutomatically();
@@ -302,7 +299,7 @@ public class MainActivity extends Activity {
         headerMode=Prefs.dashboardHeaderMode(this);
         headerMenu.configure(headerMode==2 ? DashboardMenu.AUTO : DashboardMenu.ALWAYS);
         if(entering) headerMenu.enterDashboard();
-        applyHeader();
+        applyHeader(false);
         if (entering && tab == TAB_THIS && overlay == null) dashboardMenu.enterDashboard();
         applyDashboardMenu();
         restartMenuTimer();
@@ -312,6 +309,7 @@ public class MainActivity extends Activity {
         if (navView == null || menuToggle == null || content == null) return;
         boolean dashboard = tab == TAB_THIS, fullScreen = overlay != null;
         boolean visible = dashboardMenu.showNavigation(dashboard, fullScreen);
+        if (!visible && navigationAnimator != null) settleNavigation();
         navView.setVisibility(visible ? View.VISIBLE : View.GONE);
         menuToggle.setVisibility(dashboardMenu.showToggle(dashboard, fullScreen) ? View.VISIBLE : View.GONE);
         // Match the other title-bar actions; no accent-colored button or extra visual chrome.
@@ -327,7 +325,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void applyHeader() {
+    private void applyHeader(boolean allowMotion) {
         if(appBar==null || restoreHeader==null) return;
         boolean dashboard=tab==TAB_THIS && overlay==null;
         boolean compact=dashboard && headerMode==1;
@@ -340,10 +338,10 @@ public class MainActivity extends Activity {
         ((LinearLayout)qaButton).getChildAt(1).setVisibility(compact ? View.GONE : View.VISIBLE);
         ((LinearLayout)settingButton).getChildAt(1).setVisibility(compact ? View.GONE : View.VISIBLE);
         restoreHeader.setVisibility(collapse ? View.VISIBLE : View.GONE);
-        if(headerCollapsed==collapse) return;
+        if(headerCollapsed==collapse && allowMotion) return;
         headerCollapsed=collapse;
         appBar.animate().cancel();
-        boolean animate=dashboard && android.animation.ValueAnimator.areAnimatorsEnabled() &&
+        boolean animate=allowMotion && dashboard && android.animation.ValueAnimator.areAnimatorsEnabled() &&
                 Prefs.motionMode(this)!=SharedMotionController.Mode.OFF;
         appBar.setVisibility(View.VISIBLE);
         if(!animate){
@@ -492,7 +490,7 @@ public class MainActivity extends Activity {
         restoreHeader.setContentDescription(L.TH.equals(L.current()) ? "แสดงแถบด้านบน" : "Show dashboard header");
         restoreHeader.setFocusable(true);
         restoreHeader.setVisibility(View.GONE);
-        restoreHeader.setOnClickListener(v->{headerMenu.enterDashboard();applyHeader();restartMenuTimer();});
+        restoreHeader.setOnClickListener(v->{headerMenu.enterDashboard();applyHeader(true);restartMenuTimer();});
         root.addView(restoreHeader,new FrameLayout.LayoutParams(Ui.dp(this,72),Ui.dp(this,44),
                 Gravity.TOP|Gravity.CENTER_HORIZONTAL));
 
@@ -538,15 +536,7 @@ public class MainActivity extends Activity {
             tabViews[i] = t;
         }
 
-        content = new FrameLayout(this) {
-            @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
-                if (navigationAnimator != null && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
-                    settleNavigation();
-                return super.dispatchTouchEvent(event);
-            }
-        };
-        pageShade.setAlpha(0);
-        content.setForeground(pageShade);
+        content = new FrameLayout(this);
         content.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) {}
             @Override public void onViewDetachedFromWindow(View view) { settleNavigation(); }
@@ -649,7 +639,7 @@ public class MainActivity extends Activity {
 
     private void select(int index) {
         int previous = tab;
-        boolean changing = overlay == null && pages[previous] != null && previous != index;
+        boolean adjacent = overlay == null && Math.abs(previous - index) == 1 && navView.isShown();
         if (previous == TAB_TRIPS) saveTripsScroll();
         if (previous == TAB_CHARGE) saveChargeScroll();
         tab = index;
@@ -672,7 +662,14 @@ public class MainActivity extends Activity {
             ((TextView)button.getChildAt(1)).setTextColor(textColor);
             ((ImageView)button.getChildAt(0)).setColorFilter(iconColor, PorterDuff.Mode.SRC_IN);
         }
-        transitionTo(preparePage(), previous, changing);
+        NavigationPage page = preparePage();
+        // The next frame commits the tab, header and content together.
+        if (page.getParent() != content) {
+            content.removeAllViews();
+            content.addView(page);
+        }
+        navView.select(index);
+        animateTabSelection(adjacent);
     }
 
     private android.graphics.drawable.Drawable selectedArtwork(int accent) {
@@ -769,7 +766,7 @@ public class MainActivity extends Activity {
         return page;
     }
 
-    // A data refresh replaces only the selected tab's body, preserving its in-flight transform.
+    // A data refresh replaces only the selected tab's body.
     private void renderCurrentTab() {
         if (overlay != null || pages[tab] == null) return;
         pages[tab].dirty = true;
@@ -795,110 +792,58 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void settleNavigation() {
+        private void settleNavigation() {
         stopNavigationClock();
-        if (navView == null || content == null) return;
-        navView.position(tab);
-        pageShade.setAlpha(0);
-        for (NavigationPage page : pages) {
-            if (page == null || page.getParent() != content) continue;
-            if (page != pages[tab] || overlay != null) content.removeView(page);
-            page.setVisibility(View.VISIBLE);
-            page.setTranslationX(0);
-            page.setTranslationY(0);
-        }
-        displayedPage = overlay == null && pages[tab] != null && pages[tab].getParent() == content ? pages[tab] : null;
+        if (navView != null) navView.selectionProgress(1f);
     }
 
-    private void transitionTo(NavigationPage target, int previous, boolean changing) {
+    private void animateTabSelection(boolean adjacent) {
+        float start = navigationAnimator == null ? 0f : navView.selectionProgress();
         stopNavigationClock();
-        android.view.accessibility.AccessibilityManager accessibility =
-                (android.view.accessibility.AccessibilityManager)getSystemService(ACCESSIBILITY_SERVICE);
-        SharedMotionController.Mode mode = SharedMotionController.navigationMode(Prefs.motionMode(this),
-                changing && resumed && content.isLaidOut() && content.isAttachedToWindow()
-                        && navigationBudget.available(android.os.SystemClock.uptimeMillis())
-                        && android.animation.ValueAnimator.areAnimatorsEnabled(),
-                accessibility != null && accessibility.isTouchExplorationEnabled(), PerformanceDashboard.motionSafe());
-        SharedMotionController.NavigationProfile profile = Prefs.navigationProfile(navigationTheme);
-        boolean horizontal = profile.horizontal;
-        float travel = mode == SharedMotionController.Mode.FULL
-                ? Integer.signum(tab - previous) * Ui.dp(this, profile.distanceDp) : 0;
-        NavigationPage source = displayedPage;
-        for (int i = content.getChildCount()-1; i >= 0; i--) {
-            NavigationPage page = (NavigationPage)content.getChildAt(i);
-            if (page != source && page != target) content.removeViewAt(i);
-            else page.current(page == target);
-        }
-        target.current(true);
-        if (target.getParent() == null) {
-            target.setVisibility(View.INVISIBLE);
-            content.addView(target);
-        }
-        if (mode == SharedMotionController.Mode.OFF || source == null) {
-            settleNavigation();
+        if (!adjacent || !resumed || !navView.isLaidOut() || !navView.isShown()
+                || !android.animation.ValueAnimator.areAnimatorsEnabled()
+                || !navigationBudget.available(android.os.SystemClock.uptimeMillis())) {
+            navView.selectionProgress(1f);
             return;
         }
-        float startPosition = navView.position();
-        float startOffset = horizontal ? source.getTranslationX() : source.getTranslationY();
-        int startShade = pageShade.getAlpha();
-        if (mode == SharedMotionController.Mode.REDUCED) navView.position(tab);
+        android.view.accessibility.AccessibilityManager accessibility =
+                (android.view.accessibility.AccessibilityManager)getSystemService(ACCESSIBILITY_SERVICE);
+        if (!SharedMotionController.animateTabSelection(Prefs.motionMode(this),
+                accessibility != null && accessibility.isTouchExplorationEnabled(),
+                PerformanceDashboard.motionSafe())) {
+            navView.selectionProgress(1f);
+            return;
+        }
+        SharedMotionController.NavigationProfile profile = Prefs.navigationProfile(navigationTheme);
         try {
             navigationBudget.begin();
-            navigationAnimator = android.animation.ValueAnimator.ofFloat(0, 1);
-            navigationAnimator.setDuration(profile.duration(mode));
+            navigationAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            navigationAnimator.setDuration(profile.duration);
             navigationAnimator.setInterpolator(new android.view.animation.DecelerateInterpolator(profile.deceleration));
             navigationAnimator.addUpdateListener(animation -> {
-                if (!navigationBudget.frame(android.os.SystemClock.uptimeMillis())
-                        || (mode == SharedMotionController.Mode.FULL && !PerformanceDashboard.motionSafe())) {
+                if (!navigationBudget.frame(android.os.SystemClock.uptimeMillis()) || !PerformanceDashboard.motionSafe()) {
                     settleNavigation();
                     return;
                 }
-                float t = animation.getAnimatedFraction();
-                if (mode == SharedMotionController.Mode.FULL) navView.position(startPosition + (tab - startPosition) * t);
-                // A brief departure and arrival share one opaque viewport. The already-measured
-                // destination takes over in the same frame, without blending two cockpit layers.
-                final float handoff = .36f;
-                float offset;
-                int shade;
-                int peakShade = mode == SharedMotionController.Mode.REDUCED ? 18 : 0;
-                if (source == target) {
-                    offset = startOffset * (1-t);
-                    shade = Math.round(startShade * (1-t));
-                } else if (t < handoff) {
-                    float leave = t / handoff;
-                    offset = startOffset + (-travel * .4f - startOffset) * leave;
-                    shade = Math.round(startShade + (peakShade - startShade) * leave);
-                } else {
-                    if (displayedPage != target) {
-                        source.setVisibility(View.INVISIBLE);
-                        target.setVisibility(View.VISIBLE);
-                        displayedPage = target;
-                    }
-                    float remaining = (1-t) / (1-handoff);
-                    offset = travel * remaining;
-                    shade = Math.round(peakShade * remaining);
-                }
-                if (horizontal) displayedPage.setTranslationX(offset);
-                else displayedPage.setTranslationY(offset);
-                if (shade != pageShade.getAlpha()) pageShade.setAlpha(shade);
+                navView.selectionProgress(start + (1f - start) * animation.getAnimatedFraction());
             });
             navigationAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator animation) { settleNavigation(); }
             });
+            navView.selectionProgress(start);
             navigationAnimator.start();
         } catch (RuntimeException failure) {
-            android.util.Log.w("TripNavigation", "Settling tab immediately", failure);
+            android.util.Log.w("TripNavigation", "Settling tab selection immediately", failure);
             settleNavigation();
         }
     }
 
-    private void leaveTabs() {
+private void leaveTabs() {
         if (overlay == null) {
             if (tab == TAB_TRIPS) saveTripsScroll();
             if (tab == TAB_CHARGE) saveChargeScroll();
         }
         settleNavigation();
-        displayedPage = null;
         content.removeAllViews();
     }
 
