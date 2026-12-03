@@ -50,6 +50,40 @@ The reference's relevant design principle is carrying a recognizable visual subj
 
 Phase 1 uses the repository's signed Dev channel. The feature-branch Actions run builds the candidate, checks its signer and package, profiles both revisions on one API 29 emulator, and exercises a replacement install containing isolated trip and charge fixtures. The released APK must retain the Dev 7 certificate, package and version-code convention.
 
+### Why the implementation changed during testing
+
+The first paired run measured a 32.44 ms Dev 7 p95 frame duration and 66.44 ms for the two-page crossfade. Temporary hardware layers and a slow-frame fallback improved the p95 tab-handler time from 18.45 to 4.24 ms in a second pair, but the candidate's p95 frame duration was still 66.41 ms against 49.10 ms for that run's baseline. This led to the single-visible-page handover. Each pair used its own hosted runner, so cross-run baseline values vary. [First experiment](https://github.com/0xsacool/Trip-Recorder-TH/actions/runs/46935491859) · [Hardware-layer experiment](https://github.com/0xsacool/Trip-Recorder-TH/actions/runs/46937838973)
+
+### Measurement scope
+
+The benchmark uses the real MainActivity compiled into an isolated QA package, with a fixture database and the recorder service absent from its manifest. Dev 7 and the candidate run sequentially on the same landscape Android 10 AVD using SwiftShader, 1600 × 720 at 160 dpi, system animation scale 1, NISMO GT3, FULL and fresh stationary test inputs. After visiting all six tabs, it performs 60 selections, 270 ms apart. Android Window FrameMetrics supplies total frame durations. The UI-thread timer measures the synchronous tab click handler. A single process PSS reading follows the workload. Frame counts differ because an instant change requests fewer frames. Handler time, total frame duration and display FPS are distinct measurements.
+
+### Final paired profile
+
+| Android 10 AVD metric | Dev 7 | Phase 1 |
+| --- | ---: | ---: |
+| Synchronous tap handler p95 | 14.39 ms | 2.99 ms |
+| Total frame duration p50 | 20.28 ms | 21.91 ms |
+| Total frame duration p95 | 44.79 ms | 43.27 ms |
+| Frames above 16.67 ms / frames observed | 103 / 127 (81.1%) | 210 / 313 (67.1%) |
+| Missing FrameMetrics callbacks | 0 | 0 |
+| Selections starting a navigation animator / 60 | 0 | 27 |
+| End-of-workload process PSS | 33,870 KiB | 42,590 KiB |
+
+The candidate handled taps faster. Median frame time rose 1.63 ms and p95 fell 1.52 ms in this pair. The runner produced more frames and more over-budget frames in absolute terms. The slow-frame policy allowed instant selection during cooldown. Cached pages and rendering raised measured PSS by 8.52 MiB. A single PSS sample cannot establish long-term retention. Neither revision sustained a 16.67 ms frame budget on this software renderer. [Final Android 10 run and downloadable evidence](https://github.com/0xsacool/Trip-Recorder-TH/actions/runs/46940398697)
+
+### Regression results
+
+| Acceptance area | Observed result |
+| --- | --- |
+| All six tabs, rapid taps, reversals, Back | Passed for all ten registered themes and three requested motion modes. A controlled mid-frame reversal retained the displayed view and translation. Root Back during motion finished the activity. |
+| Settings and theme changes | Settings/Back during handover passed. Changing the preference inside the Settings route and returning selected the correct menu axis across all ten themes. The harness exercised the actual activity with programmatically selected theme values. |
+| Theme identity | Settled selection-strip PNGs at the Attainment tab matched Dev 7 byte for byte for all ten themes and the additional Classic Light variant. The comparison covers the navigation strip at the tested size. |
+| Accessibility and motion | System scale zero with FULL created no navigation animator. Pure-Java tests cover the touch exploration gate, stale/moving-state cap and timing profiles. Real TalkBack interaction remains a device check. |
+| Dashboard auto-hide and foreground return | Idle timer hid the actual rail, the menu toggle restored it, and tab selection worked. Pause during motion released the clock. The product APK returned from Home during the install test. |
+| Scroll, cache and animator lifetime | My Trips restored its row and pixel offset after memory trim. At rest the host held one page with identity transform and no navigation clock. Low-memory trim released inactive page references. A long parked-car memory soak remains outstanding. |
+| Recording and persistence | Existing CI tests for distance, energy, range, auto-start, charging detection, renderers, preferences, updater signer and versioning passed. Signed Dev 7 → candidate → Dev 7 replacements preserved the fixture trip distance and charge energy. Live BYD telemetry, sleep/wake, real recording and charge detection still require car testing. |
+
 For a presentation issue, select OFF for the affected theme. For a code rollback, use the repository's existing backup/export facility, then install the signed Dev 7 APK over Dev 8 without uninstalling or clearing app storage. Both have the same package and version code. Revert the Phase 1 change on a development branch and publish a higher Dev prerelease through the existing pipeline if an updater-delivered rollback is needed.
 
 Owner acceptance on a parked Atto 3 remains necessary. Compare both APKs with the same history, theme, orientation, menu configuration, motion mode and system scale. Check the six destinations, rapid reversals, Settings/Back, auto-hide, sleep/wake and a real trip and charge before approving Stable.
