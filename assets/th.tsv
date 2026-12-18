@@ -659,3 +659,20 @@ Proxy %s · iPhone: Wi-Fi > (i) > Configure Proxy > Manual	พร็อกซี
 Proxy %s · waiting for cellular...	พร็อกซี %s · กำลังรอสัญญาณมือถือ...
 Starting proxy relay...	กำลังเริ่มพร็อกซี...
 Will start with hotspot (port 8121).	จะเริ่มพร้อมฮอตสปอต (พอร์ต 8121)
+Data limit	จำกัดปริมาณเน็ต
+Set	ตั้งค่า
+Unlimited	ไม่จำกัด
+Total limit %1$s / %2$s MB. Turns hotspot off when reached.	ยอดรวม %1$s / %2$s MB ปิดฮอตสปอตอัตโนมัติเมื่อครบยอด
+Data limit reached (%s MB) — hotspot turned off.	ใช้เน็ตครบกำหนดแล้ว (%s MB) — ปิดฮอตสปอตอัตโนมัติ
+Leave empty for no limit. This is a total limit, not a speed limit.	เว้นว่างหากไม่จำกัด นับจากยอดรวมทั้งหมด ไม่ใช่การจำกัดความเร็ว
+Data limit (MB)	จำกัดปริมาณเน็ต (MB)
+Enter a valid number of MB	กรุณากรอกตัวเลข MB ให้ถูกต้อง
+Start when car powers on	เปิดอัตโนมัติเมื่อเปิดรถ
+Turns hotspot on once at each power-up.	เปิดฮอตสปอตให้อัตโนมัติหนึ่งครั้งเมื่อเปิดรถ
+Keep hotspot up	รักษาฮอตสปอตให้เปิดอยู่
+Restarts the hotspot if it drops unexpectedly.	เปิดฮอตสปอตใหม่อัตโนมัติหากหลุดเอง
+Copied	คัดลอกแล้ว
+Copy name	คัดลอกชื่อ
+Copy password	คัดลอกรหัส
+The car sets the hotspot name and password, so they can't be changed here.	ระบบรถเป็นคนกำหนดชื่อและรหัสผ่าน จึงเปลี่ยนจากที่นี่ไม่ได้
+1. Wi-Fi > (i) > Configure Proxy > Manual  2. %s  3. Save. Phone may still show "No Internet" because checks ignore proxies.	1. Wi-Fi > (i) > กำหนดค่าพร็อกซี > กำหนดเอง  2. %s  3. บันทึก (มือถืออาจยังขึ้น "ไม่มีอินเทอร์เน็ต" เพราะระบบเช็กไม่ผ่านพร็อกซี)

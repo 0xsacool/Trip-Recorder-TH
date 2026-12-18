@@ -180,6 +180,7 @@ public class RecorderService extends Service {
             ChargeRecorder.repairSplits(this, db);
             Tweaks.ensureRoaming(this, true, "service start");
             Tweaks.avasStart(this, "service start", false);
+            Hotspot.autoStart(this, "service start");
             lastTickMs = SystemClock.elapsedRealtime();
             handler.postDelayed(tick, TICK_MS);
             final Context app = getApplicationContext();
@@ -367,7 +368,10 @@ public class RecorderService extends Service {
         }
         boolean ignitionKnown = !Double.isNaN(power) && power != 255;
         boolean ignitionOn = ignitionKnown && (power == 2 || power == 3 || power == 4);
-        if (ignitionOn && !ignitionWasOn) Tweaks.avasStart(this, "ignition on", false);
+        if (ignitionOn && !ignitionWasOn) {
+            Tweaks.avasStart(this, "ignition on", false);
+            Hotspot.autoStart(this, "ignition on");
+        }
         if (ignitionKnown) ignitionWasOn = ignitionOn;
         boolean moving = !Double.isNaN(speed) && speed >= MOVING_KMH;
 

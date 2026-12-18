@@ -512,6 +512,51 @@ final class Prefs {
         sp(c).edit().putBoolean("hotspot_relay", on).apply();
     }
 
+    /** Total hotspot data cap in MB (0 = unlimited). Stops hotspot when cumulative usage reaches the cap. */
+    static long hotspotDataCapMb(Context c) {
+        return Math.max(0L, sp(c).getLong("hotspot_data_cap_mb", 0L));
+    }
+
+    static void setHotspotDataCapMb(Context c, long capMb) {
+        sp(c).edit().putLong("hotspot_data_cap_mb", Math.max(0L, capMb)).apply();
+    }
+
+    /** Persisted cumulative shared hotspot bytes across restarts. */
+    static long hotspotDataUsedBytes(Context c) {
+        return Math.max(0L, sp(c).getLong("hotspot_data_used_bytes", 0L));
+    }
+
+    static void setHotspotDataUsedBytes(Context c, long bytes) {
+        sp(c).edit().putLong("hotspot_data_used_bytes", Math.max(0L, bytes)).apply();
+    }
+
+    /** Whether to turn the hotspot on automatically once when the car powers on. Off by default (opt-in). */
+    static boolean hotspotAutoStart(Context c) {
+        return sp(c).getBoolean("hotspot_auto_start", false);
+    }
+
+    static void setHotspotAutoStart(Context c, boolean on) {
+        sp(c).edit().putBoolean("hotspot_auto_start", on).apply();
+    }
+
+    /** Whether to restart the hotspot automatically if it drops unexpectedly while wanted. Off by default (opt-in). */
+    static boolean hotspotKeepAlive(Context c) {
+        return sp(c).getBoolean("hotspot_keep_alive", false);
+    }
+
+    static void setHotspotKeepAlive(Context c, boolean on) {
+        sp(c).edit().putBoolean("hotspot_keep_alive", on).apply();
+    }
+
+    /** Tracks whether the user currently wants the hotspot on (so keep-alive respects manual off). */
+    static boolean hotspotUserWanted(Context c) {
+        return sp(c).getBoolean("hotspot_user_wanted", false);
+    }
+
+    static void setHotspotUserWanted(Context c, boolean wanted) {
+        sp(c).edit().putBoolean("hotspot_user_wanted", wanted).apply();
+    }
+
     /** Whether the draggable floating hotspot button is shown while the hotspot is active. Off by default (opt-in). */
     static boolean hotspotFloating(Context c) {
         return sp(c).getBoolean("hotspot_floating", false);

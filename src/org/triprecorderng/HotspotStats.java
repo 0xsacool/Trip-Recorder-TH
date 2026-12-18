@@ -452,4 +452,99 @@ final class HotspotStats {
         synchronized long rxBytes() { return totalRx; }
         synchronized long rateBytesPerSec() { return rateBytesPerSec; }
     }
+
+    /**
+     * Pure-Java cumulative data-cap tracker. Persists only in CHECKPOINT_BYTES increments (or on
+     * explicit flush/reset) so frequent polling never hammers flash storage, and trips cleanly once
+     * total shared bytes reach capMb * 1 MiB.
+     */
+    static final class DataCap {
+        static final long BYTES_PER_MB = 1024L * 1024L;
+        static final long CHECKPOINT_BYTES = 8L * BYTES_PER_MB;
+
+        private long persistedBytes;
+        private long foldedSessionBytes;
+        private boolean tripped;
+
+        synchronized void init(long savedBytes) {
+            persistedBytes = Math.max(0L, savedBytes);
+            foldedSessionBytes = 0L;
+            tripped = false;
+        }
+
+        synchronized void resetAll() {
+            persistedBytes = 0L;
+            foldedSessionBytes = 0L;
+            tripped = false;
+        }
+
+        /** Called on session boundary so prior session bytes are retained inside persistedBytes. */
+        synchronized long foldAndResetSession(long currentSessionBytes) {
+            long unfolded = Math.max(0L, currentSessionBytes - foldedSessionBytes);
+            persistedBytes += unfolded;
+            foldedSessionBytes = 0L;
+            return persistedBytes;
+        }
+
+        /** Returns total cumulative bytes (persisted + unfolded session bytes). */
+        synchronized long totalBytes(long currentSessionBytes) {
+            long unfolded = Math.max(0L, currentSessionBytes - foldedSessionBytes);
+            return persistedBytes + unfolded;
+        }
+
+        /** If unfolded bytes reached CHECKPOINT_BYTES (or force=true), folds them and returns new persisted total; else -1. */
+        synchronized long maybeCheckpoint(long currentSessionBytes, boolean force) {
+            long unfolded = Math.max(0L, currentSessionBytes - foldedSessionBytes);
+            if (unfolded <= 0L) return -1L;
+            if (!force && unfolded < CHECKPOINT_BYTES) return -1L;
+            persistedBytes += unfolded;
+            foldedSessionBytes = currentSessionBytes;
+            return persistedBytes;
+        }
+
+        /** Returns true exactly once when capMb > 0 and cumulative usage reaches the cap. */
+        synchronized boolean checkTrip(long capMb, long currentSessionBytes) {
+            if (capMb <= 0L) {
+                tripped = false;
+                return false;
+            }
+            if (tripped) return false;
+            long limit = capMb > (Long.MAX_VALUE / BYTES_PER_MB) ? Long.MAX_VALUE : capMb * BYTES_PER_MB;
+            if (totalBytes(currentSessionBytes) >= limit) {
+                tripped = true;
+                return true;
+            }
+            return false;
+        }
+
+        synchronized boolean isTripped() { return tripped; }
+        synchronized void clearTripped() { tripped = false; }
+    }
+
+    /** Pure-Java backoff guard for "Keep hotspot up" so a broken radio never loops endlessly. */
+    static final class KeepAliveGuard {
+        static final int MAX_RETRIES = 5;
+        static final long COOLDOWN_MS = 30_000L;
+
+        private int retries;
+        private long lastAttemptMs;
+
+        synchronized void reset() {
+            retries = 0;
+            lastAttemptMs = 0L;
+        }
+
+        /** Returns true when a retry is allowed now, and records the attempt timestamp. */
+        synchronized boolean allowRetry(long nowMs) {
+            if (retries >= MAX_RETRIES) return false;
+            if (lastAttemptMs > 0L && nowMs >= lastAttemptMs && (nowMs - lastAttemptMs) < COOLDOWN_MS) {
+                return false;
+            }
+            retries++;
+            lastAttemptMs = nowMs;
+            return true;
+        }
+
+        synchronized int retries() { return retries; }
+    }
 }

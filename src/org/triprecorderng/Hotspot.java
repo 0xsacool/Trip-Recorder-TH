@@ -53,11 +53,14 @@ final class Hotspot {
         final boolean relayActive;
         final boolean relayHasCellular;
         final String relayEndpoint;
+        final long totalUsedBytes;
+        final boolean capTripped;
 
         Snapshot(boolean enabled, int apState, String iface, String ip, String ssid, String password,
                  boolean open, boolean ssidConfirmed, boolean credentialsConfirmed, long totalBytes,
                  long txBytes, long rxBytes, long rateBytesPerSec, int clients, long startedAtMs,
-                 boolean mobileFallback, boolean relayActive, boolean relayHasCellular, String relayEndpoint) {
+                 boolean mobileFallback, boolean relayActive, boolean relayHasCellular, String relayEndpoint,
+                 long totalUsedBytes, boolean capTripped) {
             this.enabled = enabled;
             this.apState = apState;
             this.iface = iface;
@@ -77,11 +80,13 @@ final class Hotspot {
             this.relayActive = relayActive;
             this.relayHasCellular = relayHasCellular;
             this.relayEndpoint = relayEndpoint;
+            this.totalUsedBytes = totalUsedBytes;
+            this.capTripped = capTripped;
         }
     }
 
     static final Snapshot EMPTY = new Snapshot(false, -1, "", "", "", "", false, false, false,
-            0, 0, 0, 0, 0, 0, false, false, false, "");
+            0, 0, 0, 0, 0, 0, false, false, false, "", 0, false);
 
     static final Tweaks.Action ACTION = new Tweaks.Action();
     static final Tweaks.Action PERM_ACTION = new Tweaks.Action();
@@ -96,6 +101,10 @@ final class Hotspot {
     private static final Object STATE_LOCK = new Object();
     private static final HotspotStats.Counter counter = new HotspotStats.Counter();
     private static final HotspotStats.StateGuard stateGuard = new HotspotStats.StateGuard();
+    private static final HotspotStats.DataCap dataCap = new HotspotStats.DataCap();
+    private static final HotspotStats.KeepAliveGuard keepAliveGuard = new HotspotStats.KeepAliveGuard();
+    private static boolean dataCapLoaded;
+    private static boolean autoStartFired;
     private static final LinkedBlockingQueue<WorkerTask> workQueue = new LinkedBlockingQueue<>();
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static volatile Snapshot current = EMPTY;
@@ -161,6 +170,10 @@ final class Hotspot {
     /** Ensures the single-owner background worker and screen-state receiver are running. */
     static synchronized void ensureWatcher(Context ctx) {
         appCtx = ctx.getApplicationContext();
+        if (!dataCapLoaded) {
+            dataCap.init(Prefs.hotspotDataUsedBytes(appCtx));
+            dataCapLoaded = true;
+        }
         if (watcherRunning) return;
         final int myGen = ++serviceGen;
         watcherRunning = true;
@@ -187,8 +200,14 @@ final class Hotspot {
             watcher = null;
         }
         synchronized (STATE_LOCK) {
+            if (appCtx != null && dataCapLoaded) {
+                long flushed = dataCap.maybeCheckpoint(counter.totalBytes(), true);
+                if (flushed >= 0L) Prefs.setHotspotDataUsedBytes(appCtx, flushed);
+            }
             stateGuard.reset();
             targetState = -1;
+            autoStartFired = false;
+            keepAliveGuard.reset();
             if (ACTION.state == Tweaks.Action.BUSY) ACTION.state = Tweaks.Action.IDLE;
             if (CONFIG_ACTION.state == Tweaks.Action.BUSY) CONFIG_ACTION.state = Tweaks.Action.IDLE;
         }
@@ -234,16 +253,18 @@ final class Hotspot {
         screenReceiver = null;
     }
 
-    /** Resets the shared-data counter to 0 for the current hotspot session. */
+    /** Resets both session and cumulative shared-data counters to 0, clearing any data-limit trip. */
     static void resetUsage() {
         synchronized (STATE_LOCK) {
             counter.reset();
             CellularRelay.resetCounters();
+            dataCap.resetAll();
+            if (appCtx != null) Prefs.setHotspotDataUsedBytes(appCtx, 0L);
             sessionStartedAtMs = current.enabled ? SystemClock.elapsedRealtime() : 0;
             Snapshot s = current;
             current = new Snapshot(s.enabled, s.apState, s.iface, s.ip, s.ssid, s.password, s.open,
                     s.ssidConfirmed, s.credentialsConfirmed, 0, 0, 0, 0, s.clients, sessionStartedAtMs,
-                    false, s.relayActive, s.relayHasCellular, s.relayEndpoint);
+                    false, s.relayActive, s.relayHasCellular, s.relayEndpoint, 0, false);
         }
         syncOverlay();
     }
@@ -285,13 +306,55 @@ final class Hotspot {
         t.start();
     }
 
+    /** Updates the total data limit in MB (0 = unlimited) and clears any stale trip when raised or disabled. */
+    static void setDataCapMb(Context ctx, long capMb) {
+        final Context app = ctx.getApplicationContext();
+        long clean = Math.min(Math.max(0L, capMb), 10_000_000L);
+        Prefs.setHotspotDataCapMb(app, clean);
+        synchronized (STATE_LOCK) {
+            if (!dataCapLoaded) {
+                dataCap.init(Prefs.hotspotDataUsedBytes(app));
+                dataCapLoaded = true;
+            }
+            if (clean <= 0L || dataCap.totalBytes(counter.totalBytes()) < clean * HotspotStats.DataCap.BYTES_PER_MB) {
+                dataCap.clearTripped();
+            }
+        }
+        syncOverlay();
+    }
+
+    /** Auto-starts the hotspot once per service start / ignition-on edge when opted in. */
+    static void autoStart(Context ctx, String why) {
+        final Context app = ctx.getApplicationContext();
+        if (!Prefs.hotspotAutoStart(app)) return;
+        ensureWatcher(app);
+        synchronized (STATE_LOCK) {
+            if ("ignition on".equals(why)) autoStartFired = false;
+            if (autoStartFired || current.enabled || dataCap.isTripped()) return;
+            autoStartFired = true;
+        }
+        Diag.log("hotspot auto-start: " + why);
+        setEnabledInternal(app, true, true);
+    }
+
     /** Turns Wi-Fi Hotspot ON or OFF asynchronously on the single-owner worker. Keeps BUSY until readback settles. */
     static void setEnabled(Context ctx, final boolean on) {
+        setEnabledInternal(ctx, on, true);
+    }
+
+    private static void setEnabledInternal(Context ctx, final boolean on, final boolean userInitiated) {
         final Context app = ctx.getApplicationContext();
         ensureWatcher(app);
         final int myGen;
         synchronized (STATE_LOCK) {
             if (ACTION.state == Tweaks.Action.BUSY) return;
+            if (userInitiated) {
+                Prefs.setHotspotUserWanted(app, on);
+                if (on) {
+                    dataCap.clearTripped();
+                    keepAliveGuard.reset();
+                }
+            }
             ACTION.state = Tweaks.Action.BUSY;
             ACTION.detail = "";
             targetState = on ? 1 : 0;
@@ -407,7 +470,8 @@ final class Hotspot {
                     current = new Snapshot(s.enabled, s.apState, s.iface, s.ip, cleanSsid, cleanPass, open,
                             false, false, s.totalBytes, s.txBytes, s.rxBytes, s.rateBytesPerSec,
                             s.clients, s.startedAtMs, s.mobileFallback,
-                            s.relayActive, s.relayHasCellular, s.relayEndpoint);
+                            s.relayActive, s.relayHasCellular, s.relayEndpoint,
+                            s.totalUsedBytes, s.capTripped);
                 }
                 CONFIG_ACTION.state = Tweaks.Action.IDLE;
                 CONFIG_ACTION.detail = "";
@@ -643,6 +707,8 @@ final class Hotspot {
         }
 
         long monoNow = SystemClock.elapsedRealtime();
+        boolean tripCutoff = false;
+        boolean triggerKeepAlive = false;
         synchronized (STATE_LOCK) {
             if (expectedGen != serviceGen) return;
 
@@ -658,6 +724,8 @@ final class Hotspot {
             int effectiveState = stateGuard.effectiveApState();
 
             if (shouldReset) {
+                long folded = dataCap.foldAndResetSession(counter.totalBytes());
+                Prefs.setHotspotDataUsedBytes(ctx, folded);
                 counter.reset();
                 CellularRelay.resetCounters();
                 sessionStartedAtMs = enabled ? monoNow : 0;
@@ -677,6 +745,27 @@ final class Hotspot {
 
             long[] stats = counter.snapshot(monoNow);
             boolean mixedEstimate = enabled && !useRelayBytes && (mobileFallback || counter.isMixedEstimate());
+            long totalUsed = dataCap.totalBytes(stats[0]);
+            long savedTotal = dataCap.maybeCheckpoint(stats[0], false);
+            if (savedTotal >= 0L) Prefs.setHotspotDataUsedBytes(ctx, savedTotal);
+            long capMb = Prefs.hotspotDataCapMb(ctx);
+            if (enabled && dataCap.checkTrip(capMb, stats[0])) {
+                long flushed = dataCap.maybeCheckpoint(stats[0], true);
+                if (flushed >= 0L) Prefs.setHotspotDataUsedBytes(ctx, flushed);
+                Prefs.setHotspotUserWanted(ctx, false);
+                tripCutoff = true;
+            }
+            if (enabled) {
+                keepAliveGuard.reset();
+            } else if (rawApState == HotspotTool.AP_STATE_DISABLED
+                    && Prefs.hotspotKeepAlive(ctx)
+                    && Prefs.hotspotUserWanted(ctx)
+                    && !dataCap.isTripped()
+                    && ACTION.state != Tweaks.Action.BUSY
+                    && keepAliveGuard.allowRetry(monoNow)) {
+                triggerKeepAlive = true;
+            }
+            boolean capTripped = dataCap.isTripped();
 
             // Resolve credentials atomically: never attach a stored password from a different SSID
             String prefSsid = Prefs.hotspotSsid(ctx);
@@ -722,11 +811,19 @@ final class Hotspot {
                     finalSsid, finalPass, finalOpen, ssidConfirmed, confirmed,
                     stats[0], stats[1], stats[2], stats[3],
                     shownClients, sessionStartedAtMs, mixedEstimate,
-                    relayActive, relayCell, relayEp);
+                    relayActive, relayCell, relayEp, totalUsed, capTripped);
+        }
+        if (tripCutoff) {
+            Diag.log("hotspot data limit reached; stopping hotspot");
+            CellularRelay.stop();
+            setEnabledInternal(ctx, false, false);
+        } else if (triggerKeepAlive) {
+            Diag.log("hotspot keep-alive restarting hotspot");
+            setEnabledInternal(ctx, true, false);
         }
         // Sync relay socket & cellular NetworkCallback outside STATE_LOCK to avoid lock nesting
         Snapshot snap = current;
-        boolean wantRelay = apConfirmedOn && snap.enabled && Prefs.hotspotRelay(ctx);
+        boolean wantRelay = !tripCutoff && apConfirmedOn && snap.enabled && Prefs.hotspotRelay(ctx);
         CellularRelay.sync(ctx, wantRelay, apConfirmedOn ? ip : "");
         syncOverlay();
     }

@@ -19,6 +19,7 @@ public final class HotspotTest {
         testSessionCounterAndMixedEstimate();
         testStateGuardUnknownAndTransitions();
         testRelayLogic();
+        testDataCapAndKeepAlive();
         System.out.println("HotspotTest passed");
     }
 
@@ -489,6 +490,36 @@ public final class HotspotTest {
         } catch (Exception e) {
             throw new AssertionError("RelayLogic test threw: " + e.getMessage(), e);
         }
+    }
+
+    private static void testDataCapAndKeepAlive() {
+        HotspotStats.DataCap cap = new HotspotStats.DataCap();
+        long mb = HotspotStats.DataCap.BYTES_PER_MB;
+        cap.init(2L * mb);
+        eq(5L * mb, cap.totalBytes(3L * mb), "totalBytes sums persisted + unfolded session");
+        eq(-1L, cap.maybeCheckpoint(3L * mb, false), "under 8 MB does not checkpoint");
+        eq(11L * mb, cap.maybeCheckpoint(9L * mb, false), "checkpoints at >= 8 MB");
+        eq(11L * mb, cap.totalBytes(9L * mb), "checkpoint does not double-count");
+        check(!cap.checkTrip(0L, 50L * mb), "cap 0 means unlimited");
+        check(!cap.checkTrip(15L, 9L * mb), "under cap does not trip");
+        check(cap.checkTrip(15L, 13L * mb), "trips once total reaches cap");
+        check(!cap.checkTrip(15L, 14L * mb), "does not re-trip after already tripped");
+        eq(15L * mb, cap.foldAndResetSession(13L * mb), "fold keeps prior usage across session restart");
+        eq(17L * mb, cap.totalBytes(2L * mb), "new session adds onto persisted usage");
+        cap.resetAll();
+        eq(0L, cap.totalBytes(0L), "resetAll zeroes cumulative usage");
+        check(!cap.isTripped(), "resetAll clears tripped flag");
+
+        HotspotStats.KeepAliveGuard ka = new HotspotStats.KeepAliveGuard();
+        check(ka.allowRetry(1000L), "first retry allowed");
+        check(!ka.allowRetry(5000L), "cooldown blocks immediate retry");
+        check(ka.allowRetry(31_000L), "retry allowed after 30s cooldown");
+        check(ka.allowRetry(61_000L), "3rd retry allowed");
+        check(ka.allowRetry(91_000L), "4th retry allowed");
+        check(ka.allowRetry(121_000L), "5th retry allowed");
+        check(!ka.allowRetry(200_000L), "stops after MAX_RETRIES");
+        ka.reset();
+        eq(0, ka.retries(), "reset clears retry count");
     }
 
     private static String repeat(char ch, int n) {

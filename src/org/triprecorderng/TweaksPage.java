@@ -45,10 +45,14 @@ final class TweaksPage {
     private TextView hotspotDataValue;
     private TextView hotspotRateValue;
     private TextView hotspotBreakValue;
+    private Kit.Row hotspotCapRow;
+    private Kit.SwitchView hotspotAutoSwitch;
+    private Kit.SwitchView hotspotKeepSwitch;
     private Kit.SwitchView hotspotRelaySwitch;
     private Kit.Row hotspotRelayRow;
     private Kit.SwitchView hotspotFloatSwitch;
     private TextView hotspotInfoDesc;
+    private TextView hotspotEditBtn;
     private TextView roamState;
     private Kit.SwitchView roamSwitch;
     private Kit.SwitchView keepRoamSwitch;
@@ -325,6 +329,45 @@ final class TweaksPage {
         hotspotLiveBox.addView(metrics, new LinearLayout.LayoutParams(-1, -2));
         card.addView(hotspotLiveBox, new LinearLayout.LayoutParams(-1, -2));
 
+        // Data limit (MB) row with auto-cutoff
+        hotspotCapRow = k.buttonRow(L.t("Data limit"),
+                L.t("Leave empty for no limit. This is a total limit, not a speed limit."),
+                L.t("Set"), false);
+        hotspotCapRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showHotspotCapDialog();
+            }
+        });
+        hotspotCapRow.divider();
+        card.addView(hotspotCapRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        // Auto-start & Keep-alive switches
+        hotspotAutoSwitch = new Kit.SwitchView(c);
+        Kit.Row autoRow = k.switchRow(L.t("Start when car powers on"),
+                L.t("Turns hotspot on once at each power-up."), hotspotAutoSwitch, true);
+        autoRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = !Prefs.hotspotAutoStart(c);
+                Prefs.setHotspotAutoStart(c, on);
+                refresh();
+            }
+        });
+        autoRow.divider();
+        card.addView(autoRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        hotspotKeepSwitch = new Kit.SwitchView(c);
+        Kit.Row keepHotRow = k.switchRow(L.t("Keep hotspot up"),
+                L.t("Restarts the hotspot if it drops unexpectedly."), hotspotKeepSwitch, true);
+        keepHotRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = !Prefs.hotspotKeepAlive(c);
+                Prefs.setHotspotKeepAlive(c, on);
+                refresh();
+            }
+        });
+        keepHotRow.divider();
+        card.addView(keepHotRow.view, new LinearLayout.LayoutParams(-1, -2));
+
         // Cellular-bound proxy relay switch (fixes BYD DiLink 3.0 hotspots with no NAT internet route)
         hotspotRelaySwitch = new Kit.SwitchView(c);
         hotspotRelayRow = k.switchRow(L.t("Internet proxy relay"),
@@ -366,15 +409,15 @@ final class TweaksPage {
         qrText.addView(hotspotInfoDesc);
         qrRow.addView(qrText, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView editBtn = k.pill(L.t("Edit"), false);
-        editBtn.setOnClickListener(new View.OnClickListener() {
+        hotspotEditBtn = k.pill(L.t("Edit"), false);
+        hotspotEditBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 showHotspotEditDialog();
             }
         });
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(-2, k.d(38));
         elp.setMarginStart(k.d(10));
-        qrRow.addView(editBtn, elp);
+        qrRow.addView(hotspotEditBtn, elp);
 
         TextView qrBtn = k.pill(L.t("QR Code"), true);
         qrBtn.setOnClickListener(new View.OnClickListener() {
@@ -415,6 +458,58 @@ final class TweaksPage {
             } catch (Throwable ignored) {
                 // try next settings screen
             }
+        }
+    }
+
+    private void showHotspotCapDialog() {
+        long curMb = Prefs.hotspotDataCapMb(c);
+        LinearLayout form = k.column();
+        form.setPadding(k.d(20), k.d(12), k.d(20), k.d(4));
+        form.addView(k.label(L.t("Data limit (MB)"), 13, Kit.MUTED, Kit.BOLD));
+        final android.widget.EditText capInput = new android.widget.EditText(c);
+        capInput.setSingleLine(true);
+        capInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        if (curMb > 0L) capInput.setText(String.valueOf(curMb));
+        form.addView(capInput, new LinearLayout.LayoutParams(-1, -2));
+        TextView hint = k.label(L.t("Leave empty for no limit. This is a total limit, not a speed limit."),
+                12.5f, Kit.MUTED, Kit.MEDIUM);
+        hint.setPadding(0, k.d(8), 0, 0);
+        form.addView(hint);
+
+        final android.app.AlertDialog dialog = Ui.show(new android.app.AlertDialog.Builder(c)
+                .setTitle(L.t("Data limit"))
+                .setView(form)
+                .setNegativeButton(L.t("Cancel"), null)
+                .setPositiveButton(L.t("Save"), null));
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String raw = capInput.getText().toString().trim();
+            long mb = 0L;
+            if (!raw.isEmpty()) {
+                try {
+                    mb = Long.parseLong(raw);
+                    if (mb < 0L || mb > 10_000_000L) throw new NumberFormatException();
+                } catch (NumberFormatException e) {
+                    android.widget.Toast.makeText(c, L.t("Enter a valid number of MB"),
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            Hotspot.setDataCapMb(c, mb);
+            dialog.dismiss();
+            refresh();
+        });
+    }
+
+    private void copyToClipboard(String label, String text) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    c.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text));
+                android.widget.Toast.makeText(c, L.t("Copied"), android.widget.Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable ignored) {
+            // clipboard unavailable
         }
     }
 
@@ -475,11 +570,20 @@ final class TweaksPage {
             box.addView(ipView);
         }
 
-        Ui.show(new android.app.AlertDialog.Builder(c)
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(c)
                 .setTitle(verified ? L.t("Scan to connect") : L.t("Saved QR (unverified)"))
                 .setView(box)
-                .setNeutralButton(L.t("Edit"), (d, w) -> showHotspotEditDialog())
-                .setPositiveButton(L.t("OK"), null));
+                .setPositiveButton(L.t("OK"), null);
+        if (verified && !s.ssid.isEmpty()) {
+            b.setNeutralButton(s.open ? L.t("Copy name") : L.t("Copy password"),
+                    (d, w) -> copyToClipboard(s.open ? "ssid" : "wifi", s.open ? s.ssid : s.password));
+            if (!s.open) {
+                b.setNegativeButton(L.t("Copy name"), (d, w) -> copyToClipboard("ssid", s.ssid));
+            }
+        } else {
+            b.setNeutralButton(L.t("Edit"), (d, w) -> showHotspotEditDialog());
+        }
+        Ui.show(b);
     }
 
     private void showHotspotEditDialog() {
@@ -1118,12 +1222,29 @@ final class TweaksPage {
             hotspotBreakValue.setText(breakdown);
         }
 
+        long capMb = Prefs.hotspotDataCapMb(c);
+        TextView capPill = (TextView) hotspotCapRow.control;
+        if (capMb <= 0L) {
+            capPill.setText(L.t("Unlimited"));
+            hotspotCapRow.setDesc(L.t("Leave empty for no limit. This is a total limit, not a speed limit."));
+        } else if (s.capTripped) {
+            capPill.setText(capMb + " MB");
+            hotspotCapRow.setDesc(L.f("Data limit reached (%s MB) — hotspot turned off.", String.valueOf(capMb)));
+        } else {
+            capPill.setText(capMb + " MB");
+            hotspotCapRow.setDesc(L.f("Total limit %1$s / %2$s MB. Turns hotspot off when reached.",
+                    HotspotStats.formatBytes(s.totalUsedBytes), String.valueOf(capMb)));
+        }
+
+        hotspotAutoSwitch.setOn(Prefs.hotspotAutoStart(c));
+        hotspotKeepSwitch.setOn(Prefs.hotspotKeepAlive(c));
+
         boolean relayOn = Prefs.hotspotRelay(c);
         hotspotRelaySwitch.setOn(relayOn);
         if (!relayOn) {
             hotspotRelayRow.setDesc(L.t("Turn on if phones connect to car Wi-Fi with no internet."));
         } else if (s.relayActive && s.relayHasCellular) {
-            hotspotRelayRow.setDesc(L.f("Proxy %s · iPhone: Wi-Fi > (i) > Configure Proxy > Manual", s.relayEndpoint));
+            hotspotRelayRow.setDesc(L.f("1. Wi-Fi > (i) > Configure Proxy > Manual  2. %s  3. Save. Phone may still show \"No Internet\" because checks ignore proxies.", s.relayEndpoint));
         } else if (s.relayActive) {
             hotspotRelayRow.setDesc(L.f("Proxy %s · waiting for cellular...", s.relayEndpoint));
         } else if (s.enabled) {
@@ -1133,6 +1254,9 @@ final class TweaksPage {
         }
 
         hotspotFloatSwitch.setOn(Prefs.hotspotFloating(c));
+        if (hotspotEditBtn != null) {
+            hotspotEditBtn.setVisibility(s.ssidConfirmed && s.credentialsConfirmed ? View.GONE : View.VISIBLE);
+        }
         if (Hotspot.CONFIG_ACTION.state == Tweaks.Action.BUSY) {
             hotspotInfoDesc.setText(L.t("Saving..."));
             hotspotInfoDesc.setTextColor(Kit.AMBER);
@@ -1144,7 +1268,9 @@ final class TweaksPage {
             String info = s.open ? s.ssid + " · " + L.t("Open network")
                     : s.password.isEmpty() ? s.ssid + " · " + L.t("Password not set")
                     : s.ssid + " · WPA";
-            if (!s.credentialsConfirmed && (s.open || !s.password.isEmpty())) {
+            if (s.ssidConfirmed && s.credentialsConfirmed) {
+                info += " · " + L.t("The car sets the hotspot name and password, so they can't be changed here.");
+            } else if (!s.credentialsConfirmed && (s.open || !s.password.isEmpty())) {
                 info += " · " + L.t("Saved locally");
             }
             hotspotInfoDesc.setText(info);
