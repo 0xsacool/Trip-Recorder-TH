@@ -1,7 +1,12 @@
 package org.triprecorderng;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -116,6 +121,7 @@ final class SettingsPage {
         generalSection(left);
         recordingSection(left);
         linkSection(right);
+        hotspotSection(right);
         backupSection(right);
         File lf = Diag.file();
         TextView log = k.label(L.f("Log file: %s", lf == null ? "?" : L.ltr(lf.getPath())), 12, Kit.MUTED, Kit.MEDIUM);
@@ -522,6 +528,44 @@ final class SettingsPage {
         try { return DistanceCalibration.reference(Double.parseDouble(a.trim().replace(',', '.')),
                 Double.parseDouble(b.trim().replace(',', '.'))); }
         catch (NumberFormatException e) { return Double.NaN; }
+    }
+
+    private void hotspotSection(LinearLayout into) {
+        Kit.Row hotspot = action(L.t("Hotspot and tethering"),
+                L.t("Share this device's internet in system settings. Trip Recorder does not turn the hotspot on."),
+                L.t("Open settings"), false, v -> openHotspotSettings());
+        section(into, L.t("Internet sharing"), hotspot);
+    }
+
+    private void openHotspotSettings() {
+        // Optional Settings intent supported by some builds; no tethering API call.
+        if (openSystemSettings("android.settings.TETHER_SETTINGS")) return;
+
+        String guide = L.t("Look for Hotspot and tethering under Network or Connections. If it is missing, this device may not support sharing.");
+        if (openSystemSettings(Settings.ACTION_WIRELESS_SETTINGS)
+                || openSystemSettings(Settings.ACTION_SETTINGS)) {
+            host.toast(guide);
+            return;
+        }
+        Ui.show(new AlertDialog.Builder(c).setTitle(L.t("Hotspot and tethering"))
+                .setMessage(L.t("System settings could not be opened. Open them from your device menu.") + "\n\n" + guide)
+                .setPositiveButton(L.t("OK"), null));
+    }
+
+    private boolean openSystemSettings(String action) {
+        Intent intent = new Intent(action);
+        try {
+            ResolveInfo resolved = c.getPackageManager().resolveActivity(intent,
+                    PackageManager.MATCH_DEFAULT_ONLY | PackageManager.MATCH_SYSTEM_ONLY);
+            if (resolved == null || resolved.activityInfo == null || !resolved.activityInfo.exported) {
+                return false;
+            }
+            intent.setClassName(resolved.activityInfo.packageName, resolved.activityInfo.name);
+            c.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            return false;
+        }
     }
 
     private void linkSection(LinearLayout into) {

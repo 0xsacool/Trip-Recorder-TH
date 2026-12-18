@@ -591,3 +591,9 @@ EV TripLog switch is off. Restart the head unit to verify auto-start.	ปิด�
 ADB is unavailable. Turn EV TripLog off manually in this menu.	ไม่สามารถใช้ ADB ได้ กรุณาปิดสวิตช์ EV TripLog เองในเมนูนี้
 Could not verify the EV TripLog switch. Turn it off manually in this menu.	ตรวจสอบสวิตช์ EV TripLog ไม่สำเร็จ กรุณาปิดเองในเมนูนี้
 Auto setup	ตั้งค่าอัตโนมัติ
+Hotspot and tethering	ฮอตสปอตและการแชร์อินเทอร์เน็ต
+Share this device's internet in system settings. Trip Recorder does not turn the hotspot on.	แชร์อินเทอร์เน็ตของเครื่องนี้จากการตั้งค่าระบบ Trip Recorder ไม่ได้เปิดฮอตสปอตให้เอง
+Open settings	เปิดการตั้งค่า
+Internet sharing	แชร์อินเทอร์เน็ต
+Look for Hotspot and tethering under Network or Connections. If it is missing, this device may not support sharing.	มองหาเมนูฮอตสปอตและการแชร์อินเทอร์เน็ตในเครือข่ายหรือการเชื่อมต่อ หากไม่พบ เครื่องนี้อาจไม่รองรับ
+System settings could not be opened. Open them from your device menu.	เปิดหน้าตั้งค่าระบบจากแอปไม่ได้ กรุณาเปิดจากเมนูของเครื่อง
