@@ -169,9 +169,15 @@ public final class HotspotTool {
 
     private static WifiManager wifiManager(Context ctx) {
         if (ctx == null) return null;
-        Context app = ctx.getApplicationContext();
-        Object svc = (app != null ? app : ctx).getSystemService(Context.WIFI_SERVICE);
-        if (svc == null && app != null) svc = ctx.getSystemService(Context.WIFI_SERVICE);
+        // Use the caller's own context first: in the shell process this is the com.android.shell package
+        // context. getApplicationContext() can resolve to the "android" system package, whose name does not
+        // belong to uid 2000, so WifiService rejects setSoftApConfiguration/setWifiApConfiguration with
+        // SecurityException (package/uid mismatch).
+        Object svc = ctx.getSystemService(Context.WIFI_SERVICE);
+        if (svc == null) {
+            Context app = ctx.getApplicationContext();
+            if (app != null) svc = app.getSystemService(Context.WIFI_SERVICE);
+        }
         return (WifiManager) svc;
     }
 
