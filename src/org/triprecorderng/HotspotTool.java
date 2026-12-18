@@ -194,47 +194,109 @@ public final class HotspotTool {
         }
     }
 
+    private static volatile boolean sysPropsUnavailable;
+
     /**
-     * Reads the current SoftAP {ssid, passphrase, open("1" or "0")}, or null when the firmware refuses.
-     * Tries Android 11+ getSoftApConfiguration() first, then Android 10 getWifiApConfiguration().
+     * Reads the current SoftAP {ssid, passphrase, open("1", "0", or "-1" unknown)}, or null when unavailable.
+     * Tries Android 11+ getSoftApConfiguration(), then Android 10 getWifiApConfiguration(), then the OEM
+     * properties persist.sys.ap.ssid / persist.sys.ap.password (readable by shell UID 2000 on BYD DiLink
+     * firmware where WifiManager getters require signature|privileged OVERRIDE_WIFI_CONFIG).
      */
     static String[] readApConfig(Context ctx) {
         try {
             HiddenApi.exempt();
             WifiManager wm = wifiManager(ctx);
-            if (wm == null) return null;
+            if (wm != null) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        Object cfg = wm.getClass().getMethod("getSoftApConfiguration").invoke(wm);
+                        if (cfg != null) {
+                            String ssid = HotspotStats.cleanApValue(
+                                    (String) cfg.getClass().getMethod("getSsid").invoke(cfg));
+                            String pass = HotspotStats.cleanApValue(
+                                    (String) cfg.getClass().getMethod("getPassphrase").invoke(cfg));
+                            int sec = ((Number) cfg.getClass().getMethod("getSecurityType").invoke(cfg)).intValue();
+                            if (!ssid.isEmpty()) {
+                                if (sec != 0 && pass.isEmpty()) {
+                                    pass = HotspotStats.cleanApValue(readProp("persist.sys.ap.password"));
+                                }
+                                return new String[]{ssid, sec == 0 ? "" : pass, sec == 0 ? "1" : "0"};
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // fall back to legacy WifiConfiguration
+                    }
+                }
 
-            if (Build.VERSION.SDK_INT >= 30) {
                 try {
-                    Object cfg = wm.getClass().getMethod("getSoftApConfiguration").invoke(wm);
-                    if (cfg != null) {
-                        String ssid = (String) cfg.getClass().getMethod("getSsid").invoke(cfg);
-                        String pass = (String) cfg.getClass().getMethod("getPassphrase").invoke(cfg);
-                        int sec = ((Number) cfg.getClass().getMethod("getSecurityType").invoke(cfg)).intValue();
-                        ssid = stripQuotes(ssid);
-                        if (ssid != null && !ssid.isEmpty()) {
-                            return new String[]{ssid, pass == null ? "" : pass, sec == 0 ? "1" : "0"};
+                    Object wc = wm.getClass().getMethod("getWifiApConfiguration").invoke(wm);
+                    if (wc != null) {
+                        String ssid = HotspotStats.cleanApValue((String) wc.getClass().getField("SSID").get(wc));
+                        String pass = HotspotStats.cleanApValue((String) wc.getClass().getField("preSharedKey").get(wc));
+                        BitSet km = (BitSet) wc.getClass().getField("allowedKeyManagement").get(wc);
+                        boolean open = pass.isEmpty() && (km == null || km.get(0) || km.isEmpty());
+                        if (!ssid.isEmpty()) {
+                            if (!open && pass.isEmpty()) {
+                                pass = HotspotStats.cleanApValue(readProp("persist.sys.ap.password"));
+                            }
+                            return new String[]{ssid, open ? "" : pass, open ? "1" : "0"};
                         }
                     }
                 } catch (Throwable ignored) {
-                    // fall back to legacy WifiConfiguration
-                }
-            }
-
-            Object wc = wm.getClass().getMethod("getWifiApConfiguration").invoke(wm);
-            if (wc != null) {
-                String ssid = stripQuotes((String) wc.getClass().getField("SSID").get(wc));
-                String pass = (String) wc.getClass().getField("preSharedKey").get(wc);
-                BitSet km = (BitSet) wc.getClass().getField("allowedKeyManagement").get(wc);
-                boolean open = (pass == null || pass.isEmpty()) && (km == null || km.get(0) || km.isEmpty());
-                if (ssid != null && !ssid.isEmpty()) {
-                    return new String[]{ssid, pass == null ? "" : pass, open ? "1" : "0"};
+                    // Expected without OVERRIDE_WIFI_CONFIG; fall through to OEM properties
                 }
             }
         } catch (Throwable ignored) {
-            // caller falls back to user-configured credentials
+            // fall through to OEM properties
         }
-        return null;
+
+        // BYD DiLink 3.0 stores the live SoftAP credentials in persist.sys.ap.* properties
+        return HotspotStats.normalizePropApConfig(
+                readProp("persist.sys.ap.ssid"),
+                readProp("persist.sys.ap.password"));
+    }
+
+    /** Reads a system property via SystemProperties, falling back to /system/bin/getprop only if unavailable. */
+    private static String readProp(String key) {
+        if (!sysPropsUnavailable) {
+            try {
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                String v = (String) sp.getMethod("get", String.class, String.class).invoke(null, key, "");
+                return v == null ? "" : v.trim();
+            } catch (Throwable ignored) {
+                sysPropsUnavailable = true;
+            }
+        }
+        Process p = null;
+        try {
+            p = new ProcessBuilder("/system/bin/getprop", key).redirectErrorStream(true).start();
+            final java.io.InputStream is = p.getInputStream();
+            final StringBuilder sb = new StringBuilder();
+            Thread drainer = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        BufferedReader r = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+                        String line = r.readLine();
+                        if (line != null) sb.append(line.trim());
+                        while (r.readLine() != null) { /* drain */ }
+                    } catch (Throwable ignored) {
+                        // ignore read failure
+                    }
+                }
+            }, "hotspot-getprop");
+            drainer.setDaemon(true);
+            drainer.start();
+            if (!p.waitFor(2, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return "";
+            }
+            drainer.join(200);
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (p != null) p.destroy();
+        }
     }
 
     static String stripQuotes(String s) {
@@ -290,6 +352,9 @@ public final class HotspotTool {
             return ok ? null : "rejected";
         } catch (Throwable t) {
             Throwable x = t.getCause() != null ? t.getCause() : t;
+            // On Android 10 / BYD DiLink 3.0, setWifiApConfiguration requires signature|privileged
+            // OVERRIDE_WIFI_CONFIG, which neither app UID nor shell UID 2000 holds.
+            if (x instanceof SecurityException) return "vehicle_locked";
             return x.getClass().getSimpleName();
         }
     }

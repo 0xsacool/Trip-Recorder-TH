@@ -41,6 +41,7 @@ final class Hotspot {
         final String ssid;
         final String password;
         final boolean open;
+        final boolean ssidConfirmed;
         final boolean credentialsConfirmed;
         final long totalBytes;
         final long txBytes;
@@ -51,8 +52,9 @@ final class Hotspot {
         final boolean mobileFallback;
 
         Snapshot(boolean enabled, int apState, String iface, String ip, String ssid, String password,
-                 boolean open, boolean credentialsConfirmed, long totalBytes, long txBytes, long rxBytes,
-                 long rateBytesPerSec, int clients, long startedAtMs, boolean mobileFallback) {
+                 boolean open, boolean ssidConfirmed, boolean credentialsConfirmed, long totalBytes,
+                 long txBytes, long rxBytes, long rateBytesPerSec, int clients, long startedAtMs,
+                 boolean mobileFallback) {
             this.enabled = enabled;
             this.apState = apState;
             this.iface = iface;
@@ -60,6 +62,7 @@ final class Hotspot {
             this.ssid = ssid;
             this.password = password;
             this.open = open;
+            this.ssidConfirmed = ssidConfirmed;
             this.credentialsConfirmed = credentialsConfirmed;
             this.totalBytes = totalBytes;
             this.txBytes = txBytes;
@@ -71,7 +74,7 @@ final class Hotspot {
         }
     }
 
-    static final Snapshot EMPTY = new Snapshot(false, -1, "", "", "", "", false, false, 0, 0, 0, 0, 0, 0, false);
+    static final Snapshot EMPTY = new Snapshot(false, -1, "", "", "", "", false, false, false, 0, 0, 0, 0, 0, 0, false);
 
     static final Tweaks.Action ACTION = new Tweaks.Action();
     static final Tweaks.Action PERM_ACTION = new Tweaks.Action();
@@ -230,7 +233,7 @@ final class Hotspot {
             sessionStartedAtMs = current.enabled ? SystemClock.elapsedRealtime() : 0;
             Snapshot s = current;
             current = new Snapshot(s.enabled, s.apState, s.iface, s.ip, s.ssid, s.password, s.open,
-                    s.credentialsConfirmed, 0, 0, 0, 0, s.clients, sessionStartedAtMs, false);
+                    s.ssidConfirmed, s.credentialsConfirmed, 0, 0, 0, 0, s.clients, sessionStartedAtMs, false);
         }
         syncOverlay();
     }
@@ -392,7 +395,7 @@ final class Hotspot {
                 boolean matchesDetected = detectedSsid.isEmpty() || detectedSsid.equals(cleanSsid);
                 if (matchesDetected) {
                     current = new Snapshot(s.enabled, s.apState, s.iface, s.ip, cleanSsid, cleanPass, open,
-                            false, s.totalBytes, s.txBytes, s.rxBytes, s.rateBytesPerSec,
+                            false, false, s.totalBytes, s.txBytes, s.rxBytes, s.rateBytesPerSec,
                             s.clients, s.startedAtMs, s.mobileFallback);
                 }
                 CONFIG_ACTION.state = Tweaks.Action.IDLE;
@@ -408,7 +411,6 @@ final class Hotspot {
             if (CONFIG_ACTION.state == Tweaks.Action.BUSY) return "busy";
             CONFIG_ACTION.state = Tweaks.Action.BUSY;
             CONFIG_ACTION.detail = "";
-            Prefs.setHotspotCredentials(app, cleanSsid, cleanPass, open);
             myGen = serviceGen;
         }
         workQueue.offer(new WorkerTask() {
@@ -428,6 +430,7 @@ final class Hotspot {
                         // Do not assume OS accepted values without readback; clear stale detected tuple first
                         synchronized (STATE_LOCK) {
                             if (myGen == serviceGen) {
+                                Prefs.setHotspotCredentials(app, cleanSsid, cleanPass, open);
                                 detectedSsid = "";
                                 detectedPass = "";
                                 detectedOpen = -1;
@@ -435,18 +438,27 @@ final class Hotspot {
                                 CONFIG_ACTION.state = Tweaks.Action.OK;
                             }
                         }
-                        if (myGen == serviceGen) {
-                            pollOnce(app, link, myGen);
-                        }
                     } else {
+                        boolean locked = "failed:vehicle_locked".equals(word)
+                                || "failed:SecurityException".equals(word);
                         String reason = r.status != AdbLoopback.Status.OK ? statusWord(r)
+                                : locked ? L.t("Car locks hotspot name/password. Change it in System Settings.")
                                 : word.isEmpty() ? L.t("rejected") : word;
                         synchronized (STATE_LOCK) {
                             if (myGen == serviceGen) {
-                                CONFIG_ACTION.detail = L.f("failed at %1$s: %2$s", when, reason);
+                                // Only save locally when matching the car's live SSID whose password is unreadable
+                                if (locked && !detectedSsid.isEmpty() && detectedSsid.equals(cleanSsid)
+                                        && detectedPass.isEmpty()) {
+                                    Prefs.setHotspotCredentials(app, cleanSsid, cleanPass, open);
+                                }
+                                CONFIG_ACTION.detail = locked ? reason : L.f("failed at %1$s: %2$s", when, reason);
                                 CONFIG_ACTION.state = Tweaks.Action.FAILED;
                             }
                         }
+                    }
+                    // Always re-read live OS credentials so the UI reflects the real broadcast SSID
+                    if (myGen == serviceGen) {
+                        pollOnce(app, link, myGen);
                     }
                     // Strictly allowlisted status only; never log raw shell output or credentials
                     Diag.log("hotspot set config: " + r.status + " mode=" + mode
@@ -614,7 +626,7 @@ final class Hotspot {
             String[] cfg = HotspotTool.readApConfig(ctx);
             if (cfg != null && !cfg[0].isEmpty()) {
                 readSsid = cfg[0];
-                readOpen = "1".equals(cfg[2]) ? 1 : 0;
+                readOpen = "1".equals(cfg[2]) ? 1 : "0".equals(cfg[2]) ? 0 : -1;
                 readPass = readOpen == 1 ? "" : cfg[1];
             }
         }
@@ -685,8 +697,9 @@ final class Hotspot {
             String shownIp = apConfirmedOn ? ip : (enabled ? prev.ip : "");
             int shownClients = apConfirmedOn ? clients : (enabled ? prev.clients : 0);
 
+            boolean ssidConfirmed = !detectedSsid.isEmpty();
             current = new Snapshot(enabled, effectiveState, shownIface, shownIp,
-                    finalSsid, finalPass, finalOpen, confirmed,
+                    finalSsid, finalPass, finalOpen, ssidConfirmed, confirmed,
                     stats[0], stats[1], stats[2], stats[3],
                     shownClients, sessionStartedAtMs, mixedEstimate);
         }

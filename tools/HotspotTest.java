@@ -8,6 +8,7 @@ public final class HotspotTest {
         testWifiPayloadEscaping();
         testCredentialValidation();
         testQrEligibility();
+        testApValueAndPropNormalization();
         testTetheringErrorClassification();
         testToolLogSanitization();
         testParseH1();
@@ -50,6 +51,22 @@ public final class HotspotTest {
         check(HotspotStats.qrEligible(true, "BYD_Atto3", "pass1234", false), "confirmed WPA eligible for QR");
         check(HotspotStats.qrEligible(true, "BYD_Open", "", true), "confirmed Open eligible for QR");
         check(!HotspotStats.qrEligible(true, "BYD_Atto3", "", false), "confirmed WPA with missing pass still withheld");
+    }
+
+    private static void testApValueAndPropNormalization() {
+        eq("BYD", HotspotStats.cleanApValue(" \"BYD\" "), "strips whitespace and matching quotes");
+        eq("", HotspotStats.cleanApValue("*"), "rejects Android redacted asterisk");
+        eq("", HotspotStats.cleanApValue("BYD\nBad"), "rejects control characters");
+        check(HotspotStats.normalizePropApConfig("", "pass1234") == null, "empty SSID yields null");
+        String[] withPass = HotspotStats.normalizePropApConfig("\"BYD\"", "secret1234");
+        check(withPass != null && "BYD".equals(withPass[0]) && "secret1234".equals(withPass[1])
+                && "0".equals(withPass[2]), "present passphrase maps to WPA (0)");
+        String[] noPass = HotspotStats.normalizePropApConfig("BYD", "");
+        check(noPass != null && "BYD".equals(noPass[0]) && "".equals(noPass[1])
+                && "-1".equals(noPass[2]), "blank passphrase yields unknown (-1), never open (1)");
+        String[] redactedPass = HotspotStats.normalizePropApConfig("BYD", "*");
+        check(redactedPass != null && "".equals(redactedPass[1]) && "-1".equals(redactedPass[2]),
+                "redacted passphrase treated as empty unknown (-1)");
     }
 
     private static void testTetheringErrorClassification() {

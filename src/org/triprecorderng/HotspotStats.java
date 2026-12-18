@@ -143,6 +143,33 @@ final class HotspotStats {
         return false;
     }
 
+    /**
+     * Cleans a SoftAP SSID or passphrase read from framework config or OEM system properties:
+     * trims whitespace, strips one matching pair of double quotes, and rejects Android's redacted
+     * "*" marker or ASCII control characters.
+     */
+    static String cleanApValue(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.length() >= 2 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') {
+            s = s.substring(1, s.length() - 1);
+        }
+        if (s.isEmpty() || "*".equals(s) || hasControlChars(s)) return "";
+        return s;
+    }
+
+    /**
+     * Builds {ssid, pass, openFlag} from OEM system properties (e.g. persist.sys.ap.ssid/password),
+     * or null when SSID is absent. Uses "0" (WPA) when passphrase is present and "-1" (unknown)
+     * when blank — never infers open mode from an empty or unreadable passphrase.
+     */
+    static String[] normalizePropApConfig(String rawSsid, String rawPass) {
+        String ssid = cleanApValue(rawSsid);
+        if (ssid.isEmpty()) return null;
+        String pass = cleanApValue(rawPass);
+        return new String[]{ssid, pass, pass.isEmpty() ? "-1" : "0"};
+    }
+
     /** True only when credentials are OS-confirmed and produce a non-empty Wi-Fi QR payload. */
     static boolean qrEligible(boolean credentialsConfirmed, String ssid, String pass, boolean open) {
         return credentialsConfirmed && !QrCode.wifiPayload(ssid, pass, open).isEmpty();

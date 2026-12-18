@@ -1061,7 +1061,7 @@ final class TweaksPage {
             hotspotState.setText(L.t("Stopping..."));
             hotspotState.setTextColor(Kit.AMBER);
         } else if (s.enabled) {
-            String label = s.ssid.isEmpty() ? L.t("On") : L.t("On") + " · " + s.ssid;
+            String label = s.ssidConfirmed && !s.ssid.isEmpty() ? L.t("On") + " · " + s.ssid : L.t("On");
             hotspotState.setText(label);
             hotspotState.setTextColor(Kit.ACCENT);
         } else if (s.apState < 0) {
@@ -1072,7 +1072,8 @@ final class TweaksPage {
             hotspotState.setTextColor(Kit.MUTED);
         }
 
-        hotspotSysRow.setVisible(Hotspot.ACTION.state == Tweaks.Action.FAILED);
+        hotspotSysRow.setVisible(Hotspot.ACTION.state == Tweaks.Action.FAILED
+                || Hotspot.CONFIG_ACTION.state == Tweaks.Action.FAILED);
 
         boolean needsOverlay = Prefs.hotspotFloating(c) && !Hotspot.canDrawOverlay(c);
         hotspotAllowRow.setVisible(needsOverlay);
