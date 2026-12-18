@@ -532,7 +532,7 @@ final class SettingsPage {
 
     private void hotspotSection(LinearLayout into) {
         Kit.Row hotspot = action(L.t("Hotspot and tethering"),
-                L.t("Share this device's internet in system settings. Trip Recorder does not turn the hotspot on."),
+                L.t("Open Android's hotspot and tethering settings. You can also toggle Wi-Fi Hotspot directly in Tweaks."),
                 L.t("Open settings"), false, v -> openHotspotSettings());
         section(into, L.t("Internet sharing"), hotspot);
     }

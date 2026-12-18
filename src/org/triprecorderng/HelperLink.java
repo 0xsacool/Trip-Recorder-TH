@@ -62,6 +62,21 @@ final class HelperLink {
         return ask("proj " + state, "p1");
     }
 
+    /** Queries hotspot telemetry from the shell helper; returns raw "h1 ..." line or null. */
+    synchronized String hotspot() {
+        if (socket == null) return null;
+        try {
+            out.println("hotspot");
+            String line = in.readLine();
+            if (line == null) throw new IOException("helper closed the connection");
+            lastReply = line;
+            return line.startsWith("h1 ") ? line : null;
+        } catch (IOException e) {
+            close();
+            return null;
+        }
+    }
+
     private int ask(String request, String tag) {
         if (socket == null) return -1;
         try {

@@ -592,8 +592,40 @@ ADB is unavailable. Turn EV TripLog off manually in this menu.	ไม่สา�
 Could not verify the EV TripLog switch. Turn it off manually in this menu.	ตรวจสอบสวิตช์ EV TripLog ไม่สำเร็จ กรุณาปิดเองในเมนูนี้
 Auto setup	ตั้งค่าอัตโนมัติ
 Hotspot and tethering	ฮอตสปอตและการแชร์อินเทอร์เน็ต
-Share this device's internet in system settings. Trip Recorder does not turn the hotspot on.	แชร์อินเทอร์เน็ตของเครื่องนี้จากการตั้งค่าระบบ Trip Recorder ไม่ได้เปิดฮอตสปอตให้เอง
+Open Android's hotspot and tethering settings. You can also toggle Wi-Fi Hotspot directly in Tweaks.	เปิดหน้าตั้งค่าฮอตสปอตและการแชร์อินเทอร์เน็ตของระบบ หรือเปิด/ปิด Wi-Fi Hotspot โดยตรงได้ที่หน้าเครื่องมือเพิ่มเติม
 Open settings	เปิดการตั้งค่า
 Internet sharing	แชร์อินเทอร์เน็ต
 Look for Hotspot and tethering under Network or Connections. If it is missing, this device may not support sharing.	มองหาเมนูฮอตสปอตและการแชร์อินเทอร์เน็ตในเครือข่ายหรือการเชื่อมต่อ หากไม่พบ เครื่องนี้อาจไม่รองรับ
 System settings could not be opened. Open them from your device menu.	เปิดหน้าตั้งค่าระบบจากแอปไม่ได้ กรุณาเปิดจากเมนูของเครื่อง
+hotspot refused by system	ระบบปฏิเสธการเปิดฮอตสปอต
+Hotspot	ฮอตสปอต
+Wi-Fi Hotspot	Wi-Fi Hotspot (แชร์เน็ตจาก SIM รถ)
+IP address	หมายเลข IP
+Shared data	ปริมาณเน็ตที่แชร์
+Reset	รีเซ็ต
+Set hotspot name and password in Tweaks to generate QR code.	ตั้งชื่อและรหัสผ่านฮอตสปอตในหน้าเครื่องมือเพิ่มเติมเพื่อสร้าง QR Code
+Set Wi-Fi info	ตั้งค่าข้อมูล Wi-Fi
+QR Code	QR เชื่อมต่อ
+Turn off	ปิด Hotspot
+%d connected	เชื่อมต่อ %d เครื่อง
+Hide QR	ซ่อน QR
+Open network	เครือข่ายเปิด (ไม่มีรหัส)
+Password not set	ยังไม่ได้ตั้งรหัสผ่าน
+Share the car's SIM internet as a Wi-Fi hotspot with a floating button.	แชร์อินเทอร์เน็ตจาก SIM รถผ่าน Wi-Fi Hotspot พร้อมปุ่มลอยบนหน้าจอ
+Needs overlay permission	ต้องอนุญาตแสดงทับแอปอื่น
+Allow drawing over other apps so the floating hotspot button can appear.	อนุญาตแสดงทับแอปอื่นเพื่อให้ปุ่มลอยฮอตสปอตแสดงบนหน้าจอได้
+Floating button	ปุ่มลอยบนหน้าจอ
+Shows a draggable floating button while hotspot is on.	แสดงปุ่มลอยที่ลากเลื่อนไปมาได้ขณะเปิดฮอตสปอต
+QR & Wi-Fi info	QR และข้อมูล Wi-Fi
+Edit	แก้ไข
+IP: %s	IP: %s
+Scan to connect	สแกนเพื่อเชื่อมต่อ Wi-Fi
+Hotspot name (SSID)	ชื่อฮอตสปอต (SSID)
+Password (min 8 characters)	รหัสผ่าน (อย่างน้อย 8 ตัวอักษร)
+Open network (no password)	เครือข่ายเปิด (ไม่ใช้รหัสผ่าน)
+Hotspot Wi-Fi info	ข้อมูล Wi-Fi Hotspot
+Enter a hotspot name	กรุณากรอกชื่อฮอตสปอต
+Password must be at least 8 characters	รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร
+Turns the car's Wi-Fi hotspot on or off to share the car's SIM internet. While on, a draggable floating button stays on screen with live shared data usage, IP address and a Wi-Fi QR code to scan and connect.	เปิด/ปิด Wi-Fi Hotspot เพื่อแชร์อินเทอร์เน็ตจาก SIM รถ ขณะเปิดจะมีปุ่มลอยที่ลากย้ายตำแหน่งได้บนหน้าจอ แสดงปริมาณเน็ตที่แชร์ หมายเลข IP และ QR Code สำหรับสแกนเชื่อมต่อ
+Stopping...	กำลังปิด...
+Tap Edit to set hotspot name and password for QR code.	แตะแก้ไขเพื่อตั้งชื่อและรหัสผ่านสำหรับสร้าง QR Code

@@ -219,6 +219,7 @@ public class RecorderService extends Service {
             return;
         }
         BlindSpot.shutdown();
+        Hotspot.shutdown();
         try {
             unregisterReceiver(shutdownReceiver);
         } catch (Throwable ignored) {
@@ -279,6 +280,7 @@ public class RecorderService extends Service {
         Tweaks.ensureRoaming(this, false, "periodic check");
         Tweaks.ensureAvas(this, "periodic check");
         BlindSpot.sync(this);
+        Hotspot.ensureWatcher(this);
         if (v instanceof HelperVehicle && now - lastNetPollMs >= NET_POLL_MS) {
             lastNetPollMs = now;
             Tweaks.noteNet(this, ((HelperVehicle) v).net());

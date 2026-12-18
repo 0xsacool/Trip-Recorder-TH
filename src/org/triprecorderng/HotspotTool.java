@@ -1,0 +1,464 @@
+package org.triprecorderng;
+
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Looper;
+import android.os.ResultReceiver;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.BitSet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Runs as the shell user (started through ADB with app_process, like AvasTool) to toggle Wi-Fi tethering
+ * (hotspot sharing the car's SIM internet) and read or update the hotspot SSID and password.
+ *
+ * Arguments:
+ *   start              - starts Wi-Fi tethering (TETHERING_WIFI = 0)
+ *   stop               - stops Wi-Fi tethering
+ *   status             - prints state, ssid, pass, open
+ *   set <ssid> <pass>  - updates the SoftAP SSID and passphrase (empty pass = open network)
+ *
+ * Prints "result=<ok|failed:...>" plus "state=...", "ssid=...", "pass=...", "open=0|1".
+ */
+public final class HotspotTool {
+    static final int AP_STATE_DISABLING = 10;
+    static final int AP_STATE_DISABLED = 11;
+    static final int AP_STATE_ENABLING = 12;
+    static final int AP_STATE_ENABLED = 13;
+    static final int AP_STATE_FAILED = 14;
+    private static final int TETHERING_WIFI = 0;
+
+    private HotspotTool() {}
+
+    public static void main(String[] args) {
+        String cmd = args.length > 0 ? args[0] : "status";
+        try {
+            HiddenApi.exempt();
+            Looper.prepareMainLooper();
+            Context ctx = shellContext();
+            String callingPkg = ctx.getPackageName();
+
+            if ("start".equals(cmd)) {
+                String err = startTethering(ctx, callingPkg);
+                if (err == null) {
+                    waitApState(ctx, AP_STATE_ENABLED, 6000);
+                    int st = readApState(ctx);
+                    if (st == AP_STATE_ENABLED || st == AP_STATE_ENABLING) {
+                        System.out.println("result=started");
+                    } else {
+                        System.out.println("result=failed:state_" + st);
+                    }
+                } else {
+                    System.out.println("result=failed:" + err);
+                }
+            } else if ("stop".equals(cmd)) {
+                String err = stopTethering(ctx, callingPkg);
+                if (err == null) {
+                    waitApState(ctx, AP_STATE_DISABLED, 5000);
+                    int st = readApState(ctx);
+                    if (st == AP_STATE_DISABLED || st == AP_STATE_DISABLING) {
+                        System.out.println("result=stopped");
+                    } else {
+                        System.out.println("result=failed:state_" + st);
+                    }
+                } else {
+                    System.out.println("result=failed:" + err);
+                }
+            } else if ("set".equals(cmd)) {
+                String ssid = args.length > 1 ? args[1] : "";
+                String pass = args.length > 2 ? args[2] : "";
+                String err = setApConfig(ctx, ssid, pass);
+                System.out.println(err == null ? "result=saved" : "result=failed:" + err);
+            } else {
+                System.out.println("result=ok");
+            }
+            printStatus(ctx);
+        } catch (Throwable t) {
+            Throwable x = t.getCause() != null ? t.getCause() : t;
+            System.out.println("result=failed:" + x.getClass().getSimpleName());
+        }
+        System.out.flush();
+        System.exit(0);
+    }
+
+    /** Creates a Context whose package name is com.android.shell to match uid 2000 AppOps checks. */
+    private static Context shellContext() throws Exception {
+        Class<?> at = Class.forName("android.app.ActivityThread");
+        Object thread = at.getMethod("systemMain").invoke(null);
+        Context sys = (Context) at.getMethod("getSystemContext").invoke(thread);
+        try {
+            return sys.createPackageContext("com.android.shell", 0);
+        } catch (Throwable ignored) {
+            return sys;
+        }
+    }
+
+    private static void printStatus(Context ctx) {
+        System.out.println("state=" + readApState(ctx));
+        String[] cfg = readApConfig(ctx);
+        if (cfg != null) {
+            System.out.println("ssid=" + sanitizeLine(cfg[0]));
+            System.out.println("pass=" + sanitizeLine(cfg[1]));
+            System.out.println("open=" + cfg[2]);
+        }
+    }
+
+    private static String sanitizeLine(String s) {
+        return s == null ? "" : s.replace('\n', ' ').replace('\r', ' ');
+    }
+
+    private static void waitApState(Context ctx, int want, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (readApState(ctx) == want) return;
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private static WifiManager wifiManager(Context ctx) {
+        if (ctx == null) return null;
+        Context app = ctx.getApplicationContext();
+        Object svc = (app != null ? app : ctx).getSystemService(Context.WIFI_SERVICE);
+        if (svc == null && app != null) svc = ctx.getSystemService(Context.WIFI_SERVICE);
+        return (WifiManager) svc;
+    }
+
+    /** Reads WifiManager.getWifiApState() (10..14), or -1 if unavailable. Safe to call in-process too. */
+    static int readApState(Context ctx) {
+        try {
+            HiddenApi.exempt();
+            WifiManager wm = wifiManager(ctx);
+            if (wm == null) return -1;
+            Method m = wm.getClass().getMethod("getWifiApState");
+            return ((Number) m.invoke(wm)).intValue();
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
+     * Reads the current SoftAP {ssid, passphrase, open("1" or "0")}, or null when the firmware refuses.
+     * Tries Android 11+ getSoftApConfiguration() first, then Android 10 getWifiApConfiguration().
+     */
+    static String[] readApConfig(Context ctx) {
+        try {
+            HiddenApi.exempt();
+            WifiManager wm = wifiManager(ctx);
+            if (wm == null) return null;
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    Object cfg = wm.getClass().getMethod("getSoftApConfiguration").invoke(wm);
+                    if (cfg != null) {
+                        String ssid = (String) cfg.getClass().getMethod("getSsid").invoke(cfg);
+                        String pass = (String) cfg.getClass().getMethod("getPassphrase").invoke(cfg);
+                        int sec = ((Number) cfg.getClass().getMethod("getSecurityType").invoke(cfg)).intValue();
+                        ssid = stripQuotes(ssid);
+                        if (ssid != null && !ssid.isEmpty()) {
+                            return new String[]{ssid, pass == null ? "" : pass, sec == 0 ? "1" : "0"};
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // fall back to legacy WifiConfiguration
+                }
+            }
+
+            Object wc = wm.getClass().getMethod("getWifiApConfiguration").invoke(wm);
+            if (wc != null) {
+                String ssid = stripQuotes((String) wc.getClass().getField("SSID").get(wc));
+                String pass = (String) wc.getClass().getField("preSharedKey").get(wc);
+                BitSet km = (BitSet) wc.getClass().getField("allowedKeyManagement").get(wc);
+                boolean open = (pass == null || pass.isEmpty()) && (km == null || km.get(0) || km.isEmpty());
+                if (ssid != null && !ssid.isEmpty()) {
+                    return new String[]{ssid, pass == null ? "" : pass, open ? "1" : "0"};
+                }
+            }
+        } catch (Throwable ignored) {
+            // caller falls back to user-configured credentials
+        }
+        return null;
+    }
+
+    static String stripQuotes(String s) {
+        if (s == null) return "";
+        if (s.length() >= 2 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') {
+            return s.substring(1, s.length() - 1);
+        }
+        return s;
+    }
+
+    /** Updates SoftAP SSID and passphrase. Returns null on success or a short error reason. */
+    static String setApConfig(Context ctx, String ssid, String pass) {
+        if (ssid == null || ssid.trim().isEmpty()) return "empty_ssid";
+        String cleanSsid = ssid.trim();
+        String cleanPass = pass == null ? "" : pass;
+        if (!cleanPass.isEmpty() && cleanPass.length() < 8) return "short_pass";
+        try {
+            HiddenApi.exempt();
+            WifiManager wm = wifiManager(ctx);
+            if (wm == null) return "no_wifi_manager";
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    Class<?> bCls = Class.forName("android.net.wifi.SoftApConfiguration$Builder");
+                    Object b = bCls.getConstructor().newInstance();
+                    bCls.getMethod("setSsid", String.class).invoke(b, cleanSsid);
+                    if (cleanPass.isEmpty()) {
+                        bCls.getMethod("setPassphrase", String.class, int.class).invoke(b, null, 0);
+                    } else {
+                        bCls.getMethod("setPassphrase", String.class, int.class).invoke(b, cleanPass, 1);
+                    }
+                    Object cfg = bCls.getMethod("build").invoke(b);
+                    boolean ok = (Boolean) wm.getClass().getMethod("setSoftApConfiguration", cfg.getClass())
+                            .invoke(wm, cfg);
+                    if (ok) return null;
+                } catch (Throwable ignored) {
+                    // fall back to Android 10 WifiConfiguration
+                }
+            }
+
+            Class<?> wcCls = Class.forName("android.net.wifi.WifiConfiguration");
+            Object wc = wcCls.getConstructor().newInstance();
+            wcCls.getField("SSID").set(wc, cleanSsid);
+            BitSet km = (BitSet) wcCls.getField("allowedKeyManagement").get(wc);
+            km.clear();
+            if (cleanPass.isEmpty()) {
+                km.set(0); // KeyMgmt.NONE
+            } else {
+                wcCls.getField("preSharedKey").set(wc, cleanPass);
+                km.set(4); // KeyMgmt.WPA2_PSK
+            }
+            boolean ok = (Boolean) wm.getClass().getMethod("setWifiApConfiguration", wcCls).invoke(wm, wc);
+            return ok ? null : "rejected";
+        } catch (Throwable t) {
+            Throwable x = t.getCause() != null ? t.getCause() : t;
+            return x.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * Starts Wi-Fi tethering (SoftAP + SIM internet NAT/DHCP). Returns null on success, or an error word.
+     * Works on Android 11+ (TetheringManager), Android 10 (IConnectivityManager), and legacy WifiManager.
+     */
+    static String startTethering(Context ctx, String callingPkg) {
+        HiddenApi.exempt();
+        String lastErr = "unsupported";
+
+        // 1. Android 11+ (API 30+): TetheringManager.startTethering
+        if (Build.VERSION.SDK_INT >= 30) {
+            String err = startViaTetheringManager(ctx);
+            if (err == null) return null;
+            lastErr = err;
+        }
+
+        // 2. Android 10 (API 29) & fallback: IConnectivityManager.startTethering(TETHERING_WIFI, receiver, false, pkg)
+        String err = startViaConnectivityService(ctx, callingPkg);
+        if (err == null) return null;
+        lastErr = err;
+
+        // 3. Legacy fallback: WifiManager.startTetheredHotspot(null) or setWifiApEnabled(null, true)
+        err = startViaWifiManager(ctx);
+        if (err == null) return null;
+        return lastErr;
+    }
+
+    /** Stops Wi-Fi tethering. Returns null on success, or an error word. */
+    static String stopTethering(Context ctx, String callingPkg) {
+        HiddenApi.exempt();
+        String lastErr = "unsupported";
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Object tm = ctx.getSystemService("tethering");
+                if (tm != null) {
+                    tm.getClass().getMethod("stopTethering", int.class).invoke(tm, TETHERING_WIFI);
+                    return null;
+                }
+            } catch (Throwable t) {
+                Throwable x = t.getCause() != null ? t.getCause() : t;
+                lastErr = x.getClass().getSimpleName();
+            }
+        }
+
+        // Android 10 ConnectivityManager / IConnectivityManager
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                Object svc = getConnectivityService(cm);
+                if (svc != null) {
+                    try {
+                        svc.getClass().getMethod("stopTethering", int.class, String.class)
+                                .invoke(svc, TETHERING_WIFI, callingPkg);
+                        return null;
+                    } catch (NoSuchMethodException ignored) {
+                        svc.getClass().getMethod("stopTethering", int.class).invoke(svc, TETHERING_WIFI);
+                        return null;
+                    }
+                }
+                cm.getClass().getMethod("stopTethering", int.class).invoke(cm, TETHERING_WIFI);
+                return null;
+            }
+        } catch (Throwable t) {
+            Throwable x = t.getCause() != null ? t.getCause() : t;
+            lastErr = x.getClass().getSimpleName();
+        }
+
+        // Fallback WifiManager.stopSoftAp()
+        try {
+            WifiManager wm = (WifiManager) ctx.getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                try {
+                    wm.getClass().getMethod("stopSoftAp").invoke(wm);
+                    return null;
+                } catch (NoSuchMethodException ignored) {
+                    Class<?> wcCls = Class.forName("android.net.wifi.WifiConfiguration");
+                    wm.getClass().getMethod("setWifiApEnabled", wcCls, boolean.class).invoke(wm, null, false);
+                    return null;
+                }
+            }
+        } catch (Throwable t) {
+            Throwable x = t.getCause() != null ? t.getCause() : t;
+            lastErr = x.getClass().getSimpleName();
+        }
+        return lastErr;
+    }
+
+    private static String startViaTetheringManager(Context ctx) {
+        try {
+            Object tm = ctx.getSystemService("tethering");
+            if (tm == null) return "no_tethering_service";
+            Class<?> reqBuilderCls = Class.forName("android.net.TetheringManager$TetheringRequest$Builder");
+            Object builder = reqBuilderCls.getConstructor(int.class).newInstance(TETHERING_WIFI);
+            try {
+                reqBuilderCls.getMethod("setShouldShowEntitlementUi", boolean.class).invoke(builder, false);
+            } catch (Throwable ignored) {
+                // optional on some versions
+            }
+            Object req = reqBuilderCls.getMethod("build").invoke(builder);
+            Class<?> cbCls = Class.forName("android.net.TetheringManager$StartTetheringCallback");
+            final CountDownLatch latch = new CountDownLatch(1);
+            final AtomicInteger code = new AtomicInteger(-1);
+            Object cb = Proxy.newProxyInstance(cbCls.getClassLoader(), new Class<?>[]{cbCls}, new InvocationHandler() {
+                @Override public Object invoke(Object proxy, Method method, Object[] args) {
+                    String name = method.getName();
+                    if ("onTetheringStarted".equals(name)) {
+                        code.set(0);
+                        latch.countDown();
+                    } else if ("onTetheringFailed".equals(name)) {
+                        code.set(args != null && args.length > 0 && args[0] instanceof Number
+                                ? ((Number) args[0]).intValue() : 1);
+                        latch.countDown();
+                    }
+                    return null;
+                }
+            });
+            Executor direct = new Executor() {
+                @Override public void execute(Runnable command) {
+                    command.run();
+                }
+            };
+            tm.getClass().getMethod("startTethering", req.getClass(), Executor.class, cbCls)
+                    .invoke(tm, req, direct, cb);
+            latch.await(5, TimeUnit.SECONDS);
+            int c = code.get();
+            if (c == 0 || readApState(ctx) == AP_STATE_ENABLED || readApState(ctx) == AP_STATE_ENABLING) {
+                return null;
+            }
+            return c > 0 ? "tether_err_" + c : "timeout";
+        } catch (Throwable t) {
+            Throwable x = t.getCause() != null ? t.getCause() : t;
+            return x.getClass().getSimpleName();
+        }
+    }
+
+    private static String startViaConnectivityService(Context ctx, String callingPkg) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "no_connectivity_manager";
+            Object svc = getConnectivityService(cm);
+            if (svc == null) return "no_connectivity_service";
+
+            final CountDownLatch latch = new CountDownLatch(1);
+            final AtomicInteger resultCode = new AtomicInteger(-1);
+            // null Handler runs onReceiveResult directly on the Binder thread so latch.await() never deadlocks
+            ResultReceiver receiver = new ResultReceiver(null) {
+                @Override protected void onReceiveResult(int code, Bundle resultData) {
+                    resultCode.set(code);
+                    latch.countDown();
+                }
+            };
+
+            try {
+                svc.getClass().getMethod("startTethering", int.class, ResultReceiver.class, boolean.class, String.class)
+                        .invoke(svc, TETHERING_WIFI, receiver, false, callingPkg);
+            } catch (NoSuchMethodException ignored) {
+                svc.getClass().getMethod("startTethering", int.class, ResultReceiver.class, boolean.class)
+                        .invoke(svc, TETHERING_WIFI, receiver, false);
+            }
+
+            latch.await(5, TimeUnit.SECONDS);
+            int c = resultCode.get();
+            if (c == 0 || readApState(ctx) == AP_STATE_ENABLED || readApState(ctx) == AP_STATE_ENABLING) {
+                return null;
+            }
+            return c > 0 ? "tether_err_" + c : "timeout";
+        } catch (Throwable t) {
+            Throwable x = t.getCause() != null ? t.getCause() : t;
+            return x.getClass().getSimpleName();
+        }
+    }
+
+    private static String startViaWifiManager(Context ctx) {
+        try {
+            WifiManager wm = (WifiManager) ctx.getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return "no_wifi_manager";
+            try {
+                Class<?> scCls = Class.forName("android.net.wifi.SoftApConfiguration");
+                boolean ok = (Boolean) wm.getClass().getMethod("startTetheredHotspot", scCls).invoke(wm, new Object[]{null});
+                return ok ? null : "softap_refused";
+            } catch (Throwable ignored) {
+                Class<?> wcCls = Class.forName("android.net.wifi.WifiConfiguration");
+                boolean ok = (Boolean) wm.getClass().getMethod("setWifiApEnabled", wcCls, boolean.class)
+                        .invoke(wm, null, true);
+                return ok ? null : "ap_refused";
+            }
+        } catch (Throwable t) {
+            Throwable x = t.getCause() != null ? t.getCause() : t;
+            return x.getClass().getSimpleName();
+        }
+    }
+
+    private static Object getConnectivityService(ConnectivityManager cm) {
+        try {
+            Field f = ConnectivityManager.class.getDeclaredField("mService");
+            f.setAccessible(true);
+            Object svc = f.get(cm);
+            if (svc != null) return svc;
+        } catch (Throwable ignored) {
+            // try ServiceManager
+        }
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            Object binder = sm.getMethod("getService", String.class).invoke(null, "connectivity");
+            if (binder == null) return null;
+            Class<?> stub = Class.forName("android.net.IConnectivityManager$Stub");
+            return stub.getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+}

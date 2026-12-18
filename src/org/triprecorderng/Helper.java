@@ -29,7 +29,7 @@ import java.util.Locale;
  * cluster; the state read back, nan when unreadable).
  */
 public final class Helper {
-    static final String VERSION = "11";
+    static final String VERSION = "12";
     private static BydFrameworkVehicle vehicle;
     private static String bindError;
     private static String token;
@@ -119,6 +119,8 @@ public final class Helper {
                     w.println(turnSnapshot());
                 } else if (line.equals("proj 0") || line.equals("proj 1") || line.equals("proj 2")) {
                     w.println(projection(line.charAt(5) - '0'));
+                } else if (line.equals("hotspot")) {
+                    w.println(hotspotSnapshot());
                 } else if (line.equals("exit")) {
                     w.println("bye");
                     System.exit(0);
@@ -152,6 +154,40 @@ public final class Helper {
         return "n1 " + prop("net.lte.apn2.real_state") + " " + prop("net.lte.apn2.state") + " "
                 + prop("net.lte.apn3.real_state") + " " + prop("net.lte.apn3.state") + " "
                 + prop("gsm.network.type") + " " + prop("gsm.sim.state");
+    }
+
+    /** Hotspot state, active SoftAP interface/IP, shared byte counters, client count and SSID/password. */
+    private static String hotspotSnapshot() {
+        Context ctx = sysCtx;
+        try {
+            ctx = sysCtx.createPackageContext("com.android.shell", 0);
+        } catch (Throwable ignored) {
+            // keep sysCtx
+        }
+        int apState = HotspotTool.readApState(ctx);
+        String[] ifaceIp = Hotspot.findHotspotInterface();
+        String iface = ifaceIp[0];
+        String ip = ifaceIp[1];
+        long rx = -1, tx = -1;
+        int clients = 0;
+        if (!iface.isEmpty()) {
+            long[] bytes = Hotspot.readInterfaceBytes(iface);
+            if (bytes != null) {
+                rx = bytes[0];
+                tx = bytes[1];
+            }
+            clients = Hotspot.readArpClients(iface);
+        }
+        String[] cfg = HotspotTool.readApConfig(ctx);
+        String open = cfg != null ? cfg[2] : "-1";
+        String ssidB64 = cfg != null && !cfg[0].isEmpty()
+                ? android.util.Base64.encodeToString(cfg[0].getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        android.util.Base64.NO_WRAP) : "-";
+        String passB64 = cfg != null && !cfg[1].isEmpty()
+                ? android.util.Base64.encodeToString(cfg[1].getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        android.util.Base64.NO_WRAP) : "-";
+        return "h1 " + apState + " " + (iface.isEmpty() ? "-" : iface) + " " + (ip.isEmpty() ? "-" : ip)
+                + " " + tx + " " + rx + " " + clients + " " + open + " " + ssidB64 + " " + passB64;
     }
 
     /**

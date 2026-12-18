@@ -469,6 +469,45 @@ final class Prefs {
         sp(c).edit().putInt("blind_spot_x", x).putInt("blind_spot_y", y).apply();
     }
 
+    /** Saved custom or detected Wi-Fi Hotspot SSID for QR sharing and configuration. */
+    static String hotspotSsid(Context c) {
+        return sp(c).getString("hotspot_ssid", "");
+    }
+
+    static String hotspotPassword(Context c) {
+        return sp(c).getString("hotspot_pass", "");
+    }
+
+    static boolean hotspotOpen(Context c) {
+        return sp(c).getBoolean("hotspot_open", false);
+    }
+
+    static void setHotspotCredentials(Context c, String ssid, String pass, boolean open) {
+        sp(c).edit().putString("hotspot_ssid", ssid == null ? "" : ssid)
+                .putString("hotspot_pass", pass == null ? "" : pass)
+                .putBoolean("hotspot_open", open).apply();
+    }
+
+    /** Whether the draggable floating hotspot button is shown while the hotspot is active. On by default. */
+    static boolean hotspotFloating(Context c) {
+        return sp(c).getBoolean("hotspot_floating", true);
+    }
+
+    static void setHotspotFloating(Context c, boolean on) {
+        sp(c).edit().putBoolean("hotspot_floating", on).apply();
+    }
+
+    /** Where the floating hotspot button was last dragged on screen, as {x, y} in px, or null. */
+    static int[] hotspotFloatPlace(Context c) {
+        SharedPreferences p = sp(c);
+        if (!p.contains("hotspot_float_x")) return null;
+        return new int[]{p.getInt("hotspot_float_x", 0), p.getInt("hotspot_float_y", 0)};
+    }
+
+    static void setHotspotFloatPlace(Context c, int x, int y) {
+        sp(c).edit().putInt("hotspot_float_x", x).putInt("hotspot_float_y", y).apply();
+    }
+
     /** Whether the modem is rebooted by itself when both mobile connections are down with no signal. Off by default. */
     static boolean autoModemReboot(Context c) {
         return sp(c).getBoolean("auto_modem_reboot", false);

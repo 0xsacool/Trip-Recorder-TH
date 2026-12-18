@@ -574,6 +574,8 @@ final class Kit {
         static final int TROPHY = 19;
         static final int SHARE = 20;
         static final int TRASH = 21;
+        static final int WIFI = 22;
+        static final int QR = 23;
         private int kind;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.Path path = new android.graphics.Path();
@@ -781,6 +783,27 @@ final class Kit {
                     cv.drawArc(box, 0, 180, false, p);
                     line(12, 14.5f, 12, 18, cv);
                     line(8, 20, 16, 20, cv);
+                    break;
+                case WIFI:
+                    p.setStrokeWidth(s * 0.1f);
+                    box.set(X(2.5f), Y(6.5f), X(21.5f), Y(25.5f));
+                    cv.drawArc(box, 225f, 90f, false, p);
+                    box.set(X(6f), Y(10.5f), X(18f), Y(22.5f));
+                    cv.drawArc(box, 225f, 90f, false, p);
+                    box.set(X(9.2f), Y(14.2f), X(14.8f), Y(19.8f));
+                    cv.drawArc(box, 225f, 90f, false, p);
+                    cv.drawPoint(X(12), Y(19.2f), p);
+                    break;
+                case QR:
+                    p.setStrokeWidth(s * 0.095f);
+                    rrect(cv, 3.5f, 3.5f, 9.5f, 9.5f, 1.2f);
+                    rrect(cv, 14.5f, 3.5f, 20.5f, 9.5f, 1.2f);
+                    rrect(cv, 3.5f, 14.5f, 9.5f, 20.5f, 1.2f);
+                    line(14.5f, 14.5f, 17f, 14.5f, cv);
+                    line(19.5f, 14.5f, 20.5f, 14.5f, cv);
+                    line(14.5f, 17.5f, 14.5f, 20.5f, cv);
+                    line(17.5f, 17.5f, 20.5f, 17.5f, cv);
+                    line(17.5f, 20.5f, 20.5f, 20.5f, cv);
                     break;
                 default:
                     cv.drawLine(x0 + s * 0.25f, y0 + s * 0.25f, x0 + s * 0.75f, y0 + s * 0.75f, p);
