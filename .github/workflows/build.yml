@@ -156,7 +156,7 @@ jobs:
       - name: Test Wi-Fi hotspot QR encoder and stats
         run: |
           mkdir -p "$RUNNER_TEMP/hotspot-test"
-          javac -d "$RUNNER_TEMP/hotspot-test" src/org/triprecorderng/QrCode.java src/org/triprecorderng/HotspotStats.java tools/HotspotTest.java
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/hotspot-test" src/org/triprecorderng/QrCode.java src/org/triprecorderng/HotspotStats.java tools/HotspotTest.java
           java -cp "$RUNNER_TEMP/hotspot-test" org.triprecorderng.HotspotTest
 
       - name: Build

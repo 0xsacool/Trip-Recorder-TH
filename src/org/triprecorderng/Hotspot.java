@@ -1,6 +1,9 @@
 package org.triprecorderng;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.net.TrafficStats;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,6 +24,8 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Locale;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Controls the car's Wi-Fi Hotspot (sharing SIM mobile data), polls live IP address, connected clients,
@@ -80,21 +85,32 @@ final class Hotspot {
 
     private static final Object STATE_LOCK = new Object();
     private static final HotspotStats.Counter counter = new HotspotStats.Counter();
+    private static final HotspotStats.StateGuard stateGuard = new HotspotStats.StateGuard();
+    private static final LinkedBlockingQueue<WorkerTask> workQueue = new LinkedBlockingQueue<>();
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static volatile Snapshot current = EMPTY;
     private static volatile String detectedSsid = "";
     private static volatile String detectedPass = "";
     private static volatile int detectedOpen = -1; // -1 unknown, 0 WPA, 1 open
     private static volatile long sessionStartedAtMs;
-    private static volatile boolean wasEnabled;
     private static volatile long lastPageBoostMs;
+    private static volatile boolean reverseGear;
 
     private static Thread watcher;
     private static volatile boolean watcherRunning;
     private static volatile int serviceGen;
     private static Context appCtx;
+    private static BroadcastReceiver screenReceiver;
+
+    private interface WorkerTask {
+        void run(Context ctx, HelperLink link, int myGen);
+    }
 
     private Hotspot() {}
+
+    static boolean isReverseGear() {
+        return reverseGear;
+    }
 
     static Snapshot snapshot() {
         return current;
@@ -132,12 +148,14 @@ final class Hotspot {
         ensureWatcher(ctx);
     }
 
-    /** Ensures the background watcher is running; cheap to call from RecorderService.step(). */
+    /** Ensures the single-owner background worker and screen-state receiver are running. */
     static synchronized void ensureWatcher(Context ctx) {
         appCtx = ctx.getApplicationContext();
         if (watcherRunning) return;
         final int myGen = ++serviceGen;
         watcherRunning = true;
+        workQueue.clear();
+        registerScreenReceiver(appCtx);
         watcher = new Thread(new Runnable() {
             @Override public void run() {
                 watchLoop(myGen);
@@ -150,15 +168,59 @@ final class Hotspot {
     static synchronized void shutdown() {
         serviceGen++;
         watcherRunning = false;
+        reverseGear = false;
+        workQueue.clear();
+        unregisterScreenReceiver();
         if (watcher != null) {
             watcher.interrupt();
             watcher = null;
+        }
+        synchronized (STATE_LOCK) {
+            stateGuard.reset();
+            targetState = -1;
+            if (ACTION.state == Tweaks.Action.BUSY) ACTION.state = Tweaks.Action.IDLE;
+            if (CONFIG_ACTION.state == Tweaks.Action.BUSY) CONFIG_ACTION.state = Tweaks.Action.IDLE;
         }
         mainHandler.post(new Runnable() {
             @Override public void run() {
                 HotspotOverlay.hide();
             }
         });
+    }
+
+    private static void registerScreenReceiver(Context ctx) {
+        if (screenReceiver != null) return;
+        BroadcastReceiver r = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent == null) return;
+                String action = intent.getAction();
+                if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    HotspotOverlay.preemptForSafety();
+                } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                    syncOverlay();
+                }
+            }
+        };
+        try {
+            IntentFilter f = new IntentFilter();
+            f.addAction(Intent.ACTION_SCREEN_OFF);
+            f.addAction(Intent.ACTION_SCREEN_ON);
+            ctx.registerReceiver(r, f);
+            screenReceiver = r;
+        } catch (Throwable ignored) {
+            // receiver registration unavailable
+        }
+    }
+
+    private static void unregisterScreenReceiver() {
+        if (screenReceiver != null && appCtx != null) {
+            try {
+                appCtx.unregisterReceiver(screenReceiver);
+            } catch (Throwable ignored) {
+                // already unregistered
+            }
+        }
+        screenReceiver = null;
     }
 
     /** Resets the shared-data counter to 0 for the current hotspot session. */
@@ -168,7 +230,7 @@ final class Hotspot {
             sessionStartedAtMs = current.enabled ? SystemClock.elapsedRealtime() : 0;
             Snapshot s = current;
             current = new Snapshot(s.enabled, s.apState, s.iface, s.ip, s.ssid, s.password, s.open,
-                    s.credentialsConfirmed, 0, 0, 0, 0, s.clients, sessionStartedAtMs, s.mobileFallback);
+                    s.credentialsConfirmed, 0, 0, 0, 0, s.clients, sessionStartedAtMs, false);
         }
         syncOverlay();
     }
@@ -210,7 +272,7 @@ final class Hotspot {
         t.start();
     }
 
-    /** Turns Wi-Fi Hotspot ON or OFF asynchronously. Keeps BUSY until terminal readback settles. */
+    /** Turns Wi-Fi Hotspot ON or OFF asynchronously on the single-owner worker. Keeps BUSY until readback settles. */
     static void setEnabled(Context ctx, final boolean on) {
         final Context app = ctx.getApplicationContext();
         ensureWatcher(app);
@@ -222,17 +284,14 @@ final class Hotspot {
             targetState = on ? 1 : 0;
             myGen = serviceGen;
         }
-        Thread t = new Thread(new Runnable() {
-            @Override public void run() {
+        workQueue.offer(new WorkerTask() {
+            @Override public void run(Context wCtx, HelperLink link, int activeGen) {
+                if (myGen != activeGen || myGen != serviceGen) return;
                 String when = hhmm();
+                boolean done = false;
+                String failDetail = "";
                 try {
-                    if (on && !current.enabled) {
-                        counter.reset();
-                        sessionStartedAtMs = SystemClock.elapsedRealtime();
-                    }
-
                     // 1. Fast path: try direct in-process tethering when WRITE_SETTINGS is already granted
-                    boolean done = false;
                     if (Settings.System.canWrite(app)) {
                         String err = on ? HotspotTool.startTethering(app, app.getPackageName())
                                 : HotspotTool.stopTethering(app, app.getPackageName());
@@ -260,37 +319,43 @@ final class Hotspot {
                                 && ((on && "started".equals(word)) || (!on && "stopped".equals(word)))) {
                             done = true;
                         } else if (r.status != AdbLoopback.Status.OK) {
-                            ACTION.detail = L.f("failed at %1$s: %2$s", when, statusWord(r));
-                            ACTION.state = Tweaks.Action.FAILED;
+                            failDetail = L.f("failed at %1$s: %2$s", when, statusWord(r));
                         } else {
-                            ACTION.detail = L.f("failed at %1$s: %2$s", when,
+                            failDetail = L.f("failed at %1$s: %2$s", when,
                                     word.isEmpty() ? L.t("hotspot refused by system") : word);
-                            ACTION.state = Tweaks.Action.FAILED;
                         }
-                        // Sanitize child output so secrets can never enter diagnostics
                         Diag.log("hotspot shell " + (on ? "on" : "off") + ": " + r.status
                                 + " | " + HotspotStats.sanitizeToolLog(r.output));
                     }
 
-                    // Poll readback while still BUSY so targetState and snapshot settle cleanly together
+                    // Poll readback on this same single thread before releasing BUSY/targetState
                     if (myGen == serviceGen) {
-                        pollOnce(app, null, myGen);
+                        pollOnce(app, link, myGen);
                     }
-                    if (done) {
-                        ACTION.detail = "";
-                        ACTION.state = Tweaks.Action.IDLE;
+                    synchronized (STATE_LOCK) {
+                        if (myGen == serviceGen) {
+                            if (done) {
+                                ACTION.detail = "";
+                                ACTION.state = Tweaks.Action.IDLE;
+                            } else {
+                                ACTION.detail = failDetail;
+                                ACTION.state = Tweaks.Action.FAILED;
+                            }
+                            targetState = -1;
+                        }
                     }
                 } catch (Throwable e) {
-                    ACTION.detail = L.f("failed at %s", when);
-                    ACTION.state = Tweaks.Action.FAILED;
-                    Diag.log("hotspot toggle failed", e);
-                } finally {
-                    targetState = -1;
+                    synchronized (STATE_LOCK) {
+                        if (myGen == serviceGen) {
+                            ACTION.detail = L.f("failed at %s", when);
+                            ACTION.state = Tweaks.Action.FAILED;
+                            targetState = -1;
+                        }
+                    }
+                    Diag.log("hotspot toggle failed: " + e.getClass().getSimpleName());
                 }
             }
-        }, "hotspot-toggle");
-        t.setDaemon(true);
-        t.start();
+        });
     }
 
     private static boolean waitLocalApState(Context ctx, int wantState, long timeoutMs) {
@@ -307,8 +372,9 @@ final class Hotspot {
     }
 
     /**
-     * Validates and saves SSID and explicit security mode locally, then applies to SoftAP via shell helper
-     * when the vehicle data link is enabled. Never infers open mode from a blank password, and never logs secrets.
+     * Validates and saves SSID and explicit security mode locally after acquiring operation ownership,
+     * then applies to SoftAP via stdin-backed shell helper when the vehicle data link is enabled.
+     * Never promotes unconfirmed values to OS-confirmed state, never puts passphrases in argv, and never logs secrets.
      */
     static String saveCredentials(Context ctx, final String ssid, final String pass, final boolean open) {
         String validErr = HotspotStats.validateCredentials(ssid, pass, open);
@@ -317,10 +383,11 @@ final class Hotspot {
         final Context app = ctx.getApplicationContext();
         final String cleanSsid = ssid.trim();
         final String cleanPass = open ? "" : pass;
-        Prefs.setHotspotCredentials(app, cleanSsid, cleanPass, open);
 
         if (!Prefs.linkEnabled(app)) {
             synchronized (STATE_LOCK) {
+                if (CONFIG_ACTION.state == Tweaks.Action.BUSY) return "busy";
+                Prefs.setHotspotCredentials(app, cleanSsid, cleanPass, open);
                 Snapshot s = current;
                 boolean matchesDetected = detectedSsid.isEmpty() || detectedSsid.equals(cleanSsid);
                 if (matchesDetected) {
@@ -335,52 +402,67 @@ final class Hotspot {
             return null;
         }
 
+        ensureWatcher(app);
         final int myGen;
         synchronized (STATE_LOCK) {
             if (CONFIG_ACTION.state == Tweaks.Action.BUSY) return "busy";
             CONFIG_ACTION.state = Tweaks.Action.BUSY;
             CONFIG_ACTION.detail = "";
+            Prefs.setHotspotCredentials(app, cleanSsid, cleanPass, open);
             myGen = serviceGen;
         }
-        Thread t = new Thread(new Runnable() {
-            @Override public void run() {
+        workQueue.offer(new WorkerTask() {
+            @Override public void run(Context wCtx, HelperLink link, int activeGen) {
+                if (myGen != activeGen || myGen != serviceGen) return;
                 String when = hhmm();
                 try {
                     String mode = open ? "open" : "wpa";
-                    String cmd = open
-                            ? toolShellCommand(app, "set", cleanSsid, mode)
-                            : toolShellCommand(app, "set", cleanSsid, mode, cleanPass);
-                    AdbLoopback.Result r = new AdbLoopback(app).runShell(cmd, 20_000);
+                    String ssidB64 = Base64.encodeToString(cleanSsid.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                    String passB64 = open ? "-"
+                            : Base64.encodeToString(cleanPass.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                    byte[] stdinPayload = (mode + " " + ssidB64 + " " + passB64 + "\n").getBytes(StandardCharsets.UTF_8);
+                    String cmd = "stty -echo 2>/dev/null; " + toolShellCommand(app, "set-stdin");
+                    AdbLoopback.Result r = new AdbLoopback(app).runShellWithStdin(cmd, stdinPayload, "ready=1", 20_000);
                     String word = r.status == AdbLoopback.Status.OK ? lineValue(r.output, "result=") : "";
                     if ("saved".equals(word)) {
+                        // Do not assume OS accepted values without readback; clear stale detected tuple first
                         synchronized (STATE_LOCK) {
-                            detectedSsid = cleanSsid;
-                            detectedPass = cleanPass;
-                            detectedOpen = open ? 1 : 0;
-                            CONFIG_ACTION.detail = "";
-                            CONFIG_ACTION.state = Tweaks.Action.OK;
+                            if (myGen == serviceGen) {
+                                detectedSsid = "";
+                                detectedPass = "";
+                                detectedOpen = -1;
+                                CONFIG_ACTION.detail = "";
+                                CONFIG_ACTION.state = Tweaks.Action.OK;
+                            }
                         }
                         if (myGen == serviceGen) {
-                            pollOnce(app, null, myGen);
+                            pollOnce(app, link, myGen);
                         }
                     } else {
                         String reason = r.status != AdbLoopback.Status.OK ? statusWord(r)
                                 : word.isEmpty() ? L.t("rejected") : word;
-                        CONFIG_ACTION.detail = L.f("failed at %1$s: %2$s", when, reason);
-                        CONFIG_ACTION.state = Tweaks.Action.FAILED;
+                        synchronized (STATE_LOCK) {
+                            if (myGen == serviceGen) {
+                                CONFIG_ACTION.detail = L.f("failed at %1$s: %2$s", when, reason);
+                                CONFIG_ACTION.state = Tweaks.Action.FAILED;
+                            }
+                        }
                     }
-                    // Never log raw shell output or credentials
+                    // Strictly allowlisted status only; never log raw shell output or credentials
                     Diag.log("hotspot set config: " + r.status + " mode=" + mode
                             + " | " + HotspotStats.sanitizeToolLog(r.output));
                 } catch (Throwable e) {
-                    CONFIG_ACTION.detail = L.f("failed at %s", when);
-                    CONFIG_ACTION.state = Tweaks.Action.FAILED;
-                    Diag.log("hotspot set config failed", e);
+                    synchronized (STATE_LOCK) {
+                        if (myGen == serviceGen) {
+                            CONFIG_ACTION.detail = L.f("failed at %s", when);
+                            CONFIG_ACTION.state = Tweaks.Action.FAILED;
+                        }
+                    }
+                    // Log exception class only so messages can never leak credential fragments
+                    Diag.log("hotspot set config failed: " + e.getClass().getSimpleName());
                 }
             }
-        }, "hotspot-config");
-        t.setDaemon(true);
-        t.start();
+        });
         return null;
     }
 
@@ -407,7 +489,7 @@ final class Hotspot {
         return "";
     }
 
-    // ---- background watcher -----------------------------------------------------------------------------
+    // ---- single-owner serialized worker -----------------------------------------------------------------
     private static void watchLoop(int myGen) {
         HelperLink link = null;
         while (watcherRunning && myGen == serviceGen) {
@@ -420,16 +502,29 @@ final class Hotspot {
                     } else if (link != null) {
                         link.close();
                         link = null;
+                        reverseGear = false;
                     }
+
+                    // Drain any queued toggle/save operations first on this same thread
+                    WorkerTask pending = workQueue.poll();
+                    if (pending != null) {
+                        pending.run(ctx, link, myGen);
+                        continue;
+                    }
+
                     pollOnce(ctx, link, myGen);
                 }
                 boolean fast = current.enabled || targetState >= 0
                         || (SystemClock.elapsedRealtime() - lastPageBoostMs < 5000);
-                Thread.sleep(fast ? POLL_ACTIVE_MS : POLL_IDLE_MS);
+                long waitMs = fast ? POLL_ACTIVE_MS : POLL_IDLE_MS;
+                WorkerTask next = workQueue.poll(waitMs, TimeUnit.MILLISECONDS);
+                if (next != null && watcherRunning && myGen == serviceGen && appCtx != null) {
+                    next.run(appCtx, link, myGen);
+                }
             } catch (InterruptedException e) {
                 break;
             } catch (Throwable t) {
-                Diag.log("hotspot watcher error", t);
+                Diag.log("hotspot watcher error: " + t.getClass().getSimpleName());
                 try {
                     Thread.sleep(POLL_IDLE_MS);
                 } catch (InterruptedException e) {
@@ -443,19 +538,22 @@ final class Hotspot {
     private static void pollOnce(Context ctx, HelperLink link, int expectedGen) {
         if (expectedGen != serviceGen) return;
 
-        int apState = -1;
+        int rawApState = -1;
         String iface = "";
         String ip = "";
         long rawTx = -1;
         long rawRx = -1;
         int clients = 0;
         boolean mobileFallback = false;
+        String readSsid = "";
+        String readPass = "";
+        int readOpen = -1;
 
         // 1. Prefer the shell helper when connected (strictly parsed h1 wire format)
         String hLine = link != null && link.connected() ? link.hotspot() : null;
         String[] p = HotspotStats.parseH1(hLine);
         if (p != null) {
-            apState = parseInt(p[1], -1);
+            rawApState = parseInt(p[1], -1);
             iface = "-".equals(p[2]) ? "" : p[2];
             ip = "-".equals(p[3]) ? "" : p[3];
             rawTx = parseLong(p[4], -1);
@@ -464,38 +562,44 @@ final class Hotspot {
             int openFlag = parseInt(p[7], -1);
             String s = decodeB64(p[8]);
             String pw = decodeB64(p[9]);
-            synchronized (STATE_LOCK) {
-                if (!s.isEmpty()) {
-                    // Update detected tuple atomically so SSID and passphrase never cross-mix
-                    detectedSsid = s;
-                    detectedOpen = openFlag;
-                    detectedPass = openFlag == 1 ? "" : pw;
-                }
+            if (!s.isEmpty()) {
+                readSsid = s;
+                readOpen = openFlag;
+                readPass = openFlag == 1 ? "" : pw;
             }
         }
 
-        // 2. Local fallbacks when helper did not supply AP state or local config
-        if (apState < 0) apState = HotspotTool.readApState(ctx);
-        // Only treat hotspot as active when OS explicitly confirms AP_STATE_ENABLED (never infer from client Wi-Fi)
-        boolean enabled = apState == HotspotTool.AP_STATE_ENABLED;
+        // 2. Local fallbacks when helper did not supply AP state or SSID
+        if (rawApState < 0) rawApState = HotspotTool.readApState(ctx);
+        boolean apConfirmedOn = rawApState == HotspotTool.AP_STATE_ENABLED;
 
-        if (enabled && (iface.isEmpty() || ip.isEmpty())) {
+        // Check Reverse gear when floating overlay is active and helper link is connected
+        if (apConfirmedOn && Prefs.hotspotFloating(ctx) && link != null && link.connected()) {
+            link.turn();
+            boolean inReverse = link.gear() == 2;
+            reverseGear = inReverse;
+            if (inReverse) HotspotOverlay.preemptForSafety();
+        } else {
+            reverseGear = false;
+        }
+
+        if (apConfirmedOn && (iface.isEmpty() || ip.isEmpty())) {
             String[] localIf = findHotspotInterface();
             if (iface.isEmpty()) iface = localIf[0];
             if (ip.isEmpty()) ip = localIf[1];
         }
 
-        if (enabled && (rawTx < 0 || rawRx < 0) && !iface.isEmpty()) {
+        if (apConfirmedOn && (rawTx < 0 || rawRx < 0) && !iface.isEmpty()) {
             long[] bytes = readInterfaceBytes(iface);
             if (bytes != null) {
                 rawRx = bytes[0];
                 rawTx = bytes[1];
             }
         }
-        if (enabled && clients == 0 && !iface.isEmpty()) {
+        if (apConfirmedOn && clients == 0 && !iface.isEmpty()) {
             clients = readArpClients(iface);
         }
-        if (enabled && (rawTx < 0 || rawRx < 0)) {
+        if (apConfirmedOn && (rawTx < 0 || rawRx < 0)) {
             long mTx = TrafficStats.getMobileTxBytes();
             long mRx = TrafficStats.getMobileRxBytes();
             if (mTx >= 0 && mRx >= 0) {
@@ -505,15 +609,13 @@ final class Hotspot {
             }
         }
 
-        // Refresh local AP config when helper didn't supply one
-        if (p == null) {
+        // Always try local AP config readback whenever helper didn't supply an SSID
+        if (readSsid.isEmpty()) {
             String[] cfg = HotspotTool.readApConfig(ctx);
             if (cfg != null && !cfg[0].isEmpty()) {
-                synchronized (STATE_LOCK) {
-                    detectedSsid = cfg[0];
-                    detectedOpen = "1".equals(cfg[2]) ? 1 : 0;
-                    detectedPass = detectedOpen == 1 ? "" : cfg[1];
-                }
+                readSsid = cfg[0];
+                readOpen = "1".equals(cfg[2]) ? 1 : 0;
+                readPass = readOpen == 1 ? "" : cfg[1];
             }
         }
 
@@ -521,22 +623,28 @@ final class Hotspot {
         synchronized (STATE_LOCK) {
             if (expectedGen != serviceGen) return;
 
-            if (enabled) {
-                if (!wasEnabled) {
-                    counter.reset();
-                    sessionStartedAtMs = monoNow;
-                }
-                if (rawTx >= 0 && rawRx >= 0) {
-                    String source = mobileFallback ? "mobile" : ("if:" + iface);
-                    counter.sample(source, rawTx, rawRx, monoNow);
-                }
-            } else if (wasEnabled) {
-                counter.reset();
-                sessionStartedAtMs = 0;
+            if (!readSsid.isEmpty()) {
+                // Atomic update of OS-confirmed tuple inside the generation-guarded lock
+                detectedSsid = readSsid;
+                detectedOpen = readOpen;
+                detectedPass = readPass;
             }
-            wasEnabled = enabled;
+
+            boolean shouldReset = stateGuard.apply(rawApState);
+            boolean enabled = stateGuard.isEnabled();
+            int effectiveState = stateGuard.effectiveApState();
+
+            if (shouldReset) {
+                counter.reset();
+                sessionStartedAtMs = enabled ? monoNow : 0;
+            }
+            if (apConfirmedOn && enabled && rawTx >= 0 && rawRx >= 0) {
+                String source = mobileFallback ? "mobile" : ("if:" + iface);
+                counter.sample(source, rawTx, rawRx, monoNow);
+            }
 
             long[] stats = counter.snapshot(monoNow);
+            boolean mixedEstimate = enabled && (mobileFallback || counter.isMixedEstimate());
 
             // Resolve credentials atomically: never attach a stored password from a different SSID
             String prefSsid = Prefs.hotspotSsid(ctx);
@@ -556,7 +664,7 @@ final class Hotspot {
                     finalPass = detectedPass;
                     confirmed = true;
                 } else if (detectedSsid.equals(prefSsid) && !prefOpen && !prefPass.isEmpty()) {
-                    // Same SSID saved locally; passphrase unreadable from OS, use matching saved secret
+                    // Same SSID saved locally; passphrase unreadable from OS, mark unconfirmed
                     finalPass = prefPass;
                     confirmed = false;
                 } else {
@@ -571,10 +679,16 @@ final class Hotspot {
                 confirmed = false;
             }
 
-            current = new Snapshot(enabled, apState, enabled ? iface : "", enabled ? ip : "",
+            // Preserve last known iface/ip/clients during brief UNKNOWN grace polls
+            Snapshot prev = current;
+            String shownIface = apConfirmedOn ? iface : (enabled ? prev.iface : "");
+            String shownIp = apConfirmedOn ? ip : (enabled ? prev.ip : "");
+            int shownClients = apConfirmedOn ? clients : (enabled ? prev.clients : 0);
+
+            current = new Snapshot(enabled, effectiveState, shownIface, shownIp,
                     finalSsid, finalPass, finalOpen, confirmed,
                     stats[0], stats[1], stats[2], stats[3],
-                    enabled ? clients : 0, sessionStartedAtMs, enabled && mobileFallback);
+                    shownClients, sessionStartedAtMs, mixedEstimate);
         }
         syncOverlay();
     }

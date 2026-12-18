@@ -295,6 +295,7 @@ final class BlindSpot {
         if (cluster) Diag.log("blind-spot: gear " + gear + ", the car's setting: " + ImageSetting.describe(setting) + " -> "
                 + (wholeBox ? "whole rectangle" : "right third beside the car's own window"));
         state = SHOWING;
+        HotspotOverlay.preemptForSafety();
         final int s = side;
         ui.post(new Runnable() {
             @Override public void run() {
@@ -308,6 +309,7 @@ final class BlindSpot {
         shownSide = 0;
         onCluster = false;
         state = READY;
+        Hotspot.syncOverlay();
         ui.post(new Runnable() {
             @Override public void run() {
                 camera.hide();

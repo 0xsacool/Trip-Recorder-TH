@@ -7,11 +7,16 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.ResultReceiver;
+import android.os.SystemClock;
+import android.util.Base64;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.util.BitSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -23,12 +28,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  * (hotspot sharing the car's SIM internet) and read or update the hotspot SSID and password.
  *
  * Arguments:
- *   start              - starts Wi-Fi tethering (TETHERING_WIFI = 0)
- *   stop               - stops Wi-Fi tethering
- *   status             - prints state, ssid, pass, open
- *   set <ssid> <pass>  - updates the SoftAP SSID and passphrase (empty pass = open network)
+ *   start                      - starts Wi-Fi tethering (TETHERING_WIFI = 0)
+ *   stop                       - stops Wi-Fi tethering
+ *   status                     - prints state only (never secrets)
+ *   set <ssid> <open|wpa> [pw] - updates SoftAP SSID and security mode
+ *   set-stdin                  - reads "<open|wpa> <ssidB64> <passB64>" from stdin (keeps secrets out of argv)
  *
- * Prints "result=<ok|failed:...>" plus "state=...", "ssid=...", "pass=...", "open=0|1".
+ * Prints only "result=<ok|started|stopped|saved|failed:...>" and "state=<int>".
  */
 public final class HotspotTool {
     static final int AP_STATE_DISABLING = 10;
@@ -74,6 +80,22 @@ public final class HotspotTool {
                 } else {
                     System.out.println("result=failed:" + err);
                 }
+            } else if ("set-stdin".equals(cmd)) {
+                // Signal readiness so the caller writes credentials only after echo is disabled
+                System.out.println("ready=1");
+                System.out.flush();
+                String line = readBoundedStdinLine(1024);
+                String[] parts = line != null ? line.trim().split(" ", -1) : null;
+                if (parts == null || parts.length != 3
+                        || (!"open".equals(parts[0]) && !"wpa".equals(parts[0]))) {
+                    System.out.println("result=failed:invalid_stdin_payload");
+                } else {
+                    boolean open = "open".equals(parts[0]);
+                    String ssid = decodeB64(parts[1]);
+                    String pass = open ? "" : decodeB64(parts[2]);
+                    String err = setApConfig(ctx, ssid, open, pass);
+                    System.out.println(err == null ? "result=saved" : "result=failed:" + err);
+                }
             } else if ("set".equals(cmd)) {
                 // Explicit security mode required: set <ssid> <open|wpa> [pass]
                 String ssid = args.length > 1 ? args[1] : "";
@@ -111,9 +133,31 @@ public final class HotspotTool {
         }
     }
 
+    private static String readBoundedStdinLine(int maxChars) throws Exception {
+        BufferedReader r = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        int ch;
+        while ((ch = r.read()) != -1) {
+            if (ch == '\n') break;
+            if (ch == '\r') continue;
+            if (sb.length() >= maxChars) return null;
+            sb.append((char) ch);
+        }
+        return sb.toString();
+    }
+
+    private static String decodeB64(String s) {
+        if (s == null || s.isEmpty() || "-".equals(s)) return "";
+        try {
+            return new String(Base64.decode(s, Base64.DEFAULT), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     private static void waitApState(Context ctx, int want, long timeoutMs) {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        while (SystemClock.elapsedRealtime() < deadline) {
             if (readApState(ctx) == want) return;
             try {
                 Thread.sleep(250);
@@ -245,29 +289,32 @@ public final class HotspotTool {
     }
 
     /**
-     * Starts Wi-Fi tethering (SoftAP + SIM internet NAT/DHCP). Returns null on success, or an error word.
-     * Works on Android 11+ (TetheringManager), Android 10 (IConnectivityManager), and legacy WifiManager.
+     * Starts Wi-Fi tethering (SoftAP + SIM internet NAT/DHCP). Returns null on confirmed tethering start,
+     * or a classified error word. Never masks an explicit permission/tethering refusal by falling back to
+     * Wi-Fi-only SoftAP (which cannot provide DHCP/NAT internet sharing).
      */
     static String startTethering(Context ctx, String callingPkg) {
         HiddenApi.exempt();
-        String lastErr = "unsupported";
+        String firstErr = null;
 
         // 1. Android 11+ (API 30+): TetheringManager.startTethering
         if (Build.VERSION.SDK_INT >= 30) {
             String err = startViaTetheringManager(ctx);
             if (err == null) return null;
-            lastErr = err;
+            if (HotspotStats.isTetheringRefusal(err)) return err;
+            firstErr = err;
         }
 
         // 2. Android 10 (API 29) & fallback: IConnectivityManager.startTethering(TETHERING_WIFI, receiver, false, pkg)
         String err = startViaConnectivityService(ctx, callingPkg);
         if (err == null) return null;
-        lastErr = err;
+        if (HotspotStats.isTetheringRefusal(err)) return err;
+        if (firstErr == null) firstErr = err;
 
-        // 3. Legacy fallback: WifiManager.startTetheredHotspot(null) or setWifiApEnabled(null, true)
+        // 3. Only when tethering services are completely unavailable on the ROM, try tethered hotspot wrapper
         err = startViaWifiManager(ctx);
         if (err == null) return null;
-        return lastErr;
+        return firstErr != null ? firstErr : err;
     }
 
     /** Stops Wi-Fi tethering. Returns null on success, or an error word. */
@@ -382,10 +429,9 @@ public final class HotspotTool {
                     .invoke(tm, req, direct, cb);
             latch.await(5, TimeUnit.SECONDS);
             int c = code.get();
-            if (c == 0 || readApState(ctx) == AP_STATE_ENABLED || readApState(ctx) == AP_STATE_ENABLING) {
-                return null;
-            }
-            return c > 0 ? "tether_err_" + c : "timeout";
+            if (c == 0) return null;
+            if (c > 0) return "tether_refused_" + c;
+            return readApState(ctx) == AP_STATE_ENABLED ? "ap_only_unconfirmed" : "timeout";
         } catch (Throwable t) {
             Throwable x = t.getCause() != null ? t.getCause() : t;
             return x.getClass().getSimpleName();
@@ -422,10 +468,9 @@ public final class HotspotTool {
 
             latch.await(6, TimeUnit.SECONDS);
             int c = resultCode.get();
-            if (c == 0 || readApState(ctx) == AP_STATE_ENABLED) {
-                return null;
-            }
-            return c > 0 ? "tether_err_" + c : "timeout";
+            if (c == 0) return null;
+            if (c > 0) return "tether_refused_" + c;
+            return readApState(ctx) == AP_STATE_ENABLED ? "ap_only_unconfirmed" : "timeout";
         } catch (Throwable t) {
             Throwable x = t.getCause() != null ? t.getCause() : t;
             return x.getClass().getSimpleName();
@@ -451,23 +496,18 @@ public final class HotspotTool {
                     m.setAccessible(true);
                     boolean ok = (Boolean) m.invoke(wm, new Object[]{null});
                     if (ok) return null;
-                } catch (Throwable ignored) {
-                    // fall through
+                    return "softap_refused";
+                } catch (NoSuchMethodException ignored) {
+                    // fall through to legacy pre-Q API
                 }
             }
+            // Do not call Android 10 WifiManager.startSoftAp() as a tethering fallback: on AOSP Q it starts
+            // local-only SoftAP without ConnectivityService DHCP/NAT internet sharing.
             Class<?> wcCls = Class.forName("android.net.wifi.WifiConfiguration");
-            try {
-                // AOSP Android 10 SoftAP start path
-                Method m = WifiManager.class.getMethod("startSoftAp", wcCls);
-                m.setAccessible(true);
-                boolean ok = (Boolean) m.invoke(wm, new Object[]{null});
-                return ok ? null : "softap_refused";
-            } catch (NoSuchMethodException ignored) {
-                Method m = WifiManager.class.getMethod("setWifiApEnabled", wcCls, boolean.class);
-                m.setAccessible(true);
-                boolean ok = (Boolean) m.invoke(wm, null, true);
-                return ok ? null : "ap_refused";
-            }
+            Method m = WifiManager.class.getMethod("setWifiApEnabled", wcCls, boolean.class);
+            m.setAccessible(true);
+            boolean ok = (Boolean) m.invoke(wm, null, true);
+            return ok ? null : "ap_refused";
         } catch (Throwable t) {
             Throwable x = t.getCause() != null ? t.getCause() : t;
             return x.getClass().getSimpleName();

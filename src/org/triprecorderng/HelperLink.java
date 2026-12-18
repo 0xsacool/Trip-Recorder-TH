@@ -14,6 +14,7 @@ import java.net.Socket;
  * and so cannot wait behind the recorder's once-a-second reads on the shared connection.
  */
 final class HelperLink {
+    private static final int MAX_LINE_CHARS = 1024;
     private final Context ctx;
     private Socket socket;
     private BufferedReader in;
@@ -37,7 +38,7 @@ final class HelperLink {
             in = new BufferedReader(new InputStreamReader(s.getInputStream()));
             out = new PrintWriter(s.getOutputStream(), true);
             out.println(HelperLauncher.token(ctx));
-            String hello = in.readLine();
+            String hello = readBoundedLine(in, MAX_LINE_CHARS);
             if (!matchesVersion(hello, Helper.VERSION)) {
                 close();
                 return false;
@@ -78,7 +79,7 @@ final class HelperLink {
         if (socket == null) return null;
         try {
             out.println("hotspot");
-            String line = in.readLine();
+            String line = readBoundedLine(in, MAX_LINE_CHARS);
             if (line == null) throw new IOException("helper closed the connection");
             if (HotspotStats.parseH1(line) == null) {
                 // Drop desynced or malformed session rather than reusing stale wire bytes
@@ -99,7 +100,7 @@ final class HelperLink {
         if (socket == null) return -1;
         try {
             out.println(request);
-            String line = in.readLine();
+            String line = readBoundedLine(in, MAX_LINE_CHARS);
             if (line == null) throw new IOException("helper closed the connection");
             lastReply = line;
             String[] p = line.split(" ");
@@ -130,6 +131,19 @@ final class HelperLink {
     /** The helper's last answer in full, for the log. */
     synchronized String lastReply() {
         return lastReply;
+    }
+
+    /** Reads one LF-terminated line up to {@code maxChars}, closing on runaway wire input. */
+    private static String readBoundedLine(BufferedReader r, int maxChars) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        int ch;
+        while ((ch = r.read()) != -1) {
+            if (ch == '\n') return sb.toString();
+            if (ch == '\r') continue;
+            if (sb.length() >= maxChars) throw new IOException("helper reply exceeded max length");
+            sb.append((char) ch);
+        }
+        return sb.length() == 0 ? null : sb.toString();
     }
 
     synchronized void close() {

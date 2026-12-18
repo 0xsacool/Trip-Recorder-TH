@@ -503,9 +503,9 @@ final class Prefs {
                 .putBoolean("hotspot_open", open).apply();
     }
 
-    /** Whether the draggable floating hotspot button is shown while the hotspot is active. On by default. */
+    /** Whether the draggable floating hotspot button is shown while the hotspot is active. Off by default (opt-in). */
     static boolean hotspotFloating(Context c) {
-        return sp(c).getBoolean("hotspot_floating", true);
+        return sp(c).getBoolean("hotspot_floating", false);
     }
 
     static void setHotspotFloating(Context c, boolean on) {

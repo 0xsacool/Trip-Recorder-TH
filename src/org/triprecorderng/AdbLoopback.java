@@ -65,6 +65,14 @@ final class AdbLoopback {
     }
 
     Result runShell(String command, int approvalTimeoutMs) {
+        return runShellWithStdin(command, null, null, approvalTimeoutMs);
+    }
+
+    /**
+     * Runs one shell command and, once {@code readyMarker} appears in stdout (or immediately on A_OKAY if null),
+     * writes {@code stdinPayload} to the shell stream so sensitive values stay out of process argv.
+     */
+    Result runShellWithStdin(String command, byte[] stdinPayload, String readyMarker, int approvalTimeoutMs) {
         t0 = System.currentTimeMillis();
         try {
             socket = new Socket();
@@ -81,7 +89,7 @@ final class AdbLoopback {
             Status st = handshake(approvalTimeoutMs);
             mark("handshake");
             if (st != Status.OK) return new Result(st, "", "handshake " + st);
-            String out2 = shell(command);
+            String out2 = shell(command, stdinPayload, readyMarker);
             mark("shell");
             return new Result(Status.OK, out2, "");
         } catch (SocketTimeoutException te) {
@@ -123,19 +131,29 @@ final class AdbLoopback {
         }
     }
 
-    private String shell(String command) throws IOException {
+    private String shell(String command, byte[] stdinPayload, String readyMarker) throws IOException {
         socket.setSoTimeout(15000);
         final int localId = 1;
         send(A_OPEN, localId, 0, ("shell:" + command + "\0").getBytes());
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int remoteId = 0;
+        boolean stdinSent = stdinPayload == null || stdinPayload.length == 0;
         while (true) {
             Msg m = read();
             if (m.cmd == A_OKAY) {
                 remoteId = m.arg0;
+                if (!stdinSent && (readyMarker == null || readyMarker.isEmpty())) {
+                    send(A_WRTE, localId, remoteId, stdinPayload);
+                    stdinSent = true;
+                }
             } else if (m.cmd == A_WRTE) {
                 buf.write(m.data, 0, m.data.length);
-                send(A_OKAY, localId, m.arg0, null);
+                int peer = m.arg0 != 0 ? m.arg0 : remoteId;
+                send(A_OKAY, localId, peer, null);
+                if (!stdinSent && readyMarker != null && buf.toString("UTF-8").contains(readyMarker)) {
+                    send(A_WRTE, localId, peer, stdinPayload);
+                    stdinSent = true;
+                }
             } else if (m.cmd == A_CLSE) {
                 send(A_CLSE, localId, m.arg0 != 0 ? m.arg0 : remoteId, null);
                 break;

@@ -641,3 +641,14 @@ Est. mobile	ประมาณการ (เน็ตมือถือ)
 Turns the car's Wi-Fi hotspot on or off to share the car's SIM internet. While on, a draggable floating button stays on screen with live shared data usage, IP address and a Wi-Fi QR code to scan and connect.	เปิด/ปิด Wi-Fi Hotspot เพื่อแชร์อินเทอร์เน็ตจาก SIM รถ ขณะเปิดจะมีปุ่มลอยที่ลากย้ายตำแหน่งได้บนหน้าจอ แสดงปริมาณเน็ตที่แชร์ หมายเลข IP และ QR Code สำหรับสแกนเชื่อมต่อ
 Stopping...	กำลังปิด...
 Tap Edit to set hotspot name and password for QR code.	แตะแก้ไขเพื่อตั้งชื่อและรหัสผ่านสำหรับสร้าง QR Code
+Open system hotspot settings	เปิดตั้งค่าฮอตสปอตของระบบ
+If the car blocks automatic toggle, turn hotspot on or off in Android Settings.	หากรถบล็อกการเปิด/ปิดอัตโนมัติ สามารถเปิดหรือปิดฮอตสปอตในตั้งค่า Android ได้
+Unverified Wi-Fi info	ข้อมูล Wi-Fi ยังไม่ยืนยัน
+This hotspot configuration has not been confirmed by the car yet. Show QR using the saved value anyway?	ระบบรถยังไม่ยืนยันค่าฮอตสปอตนี้ ต้องการแสดง QR จากค่าที่บันทึกไว้ในแอปหรือไม่?
+Show saved QR	แสดง QR ที่บันทึกไว้
+Not confirmed by the car yet	ระบบรถยังไม่ยืนยันค่านี้
+Saved QR (unverified)	QR ที่บันทึกไว้ (ยังไม่ยืนยัน)
+Unsupported control characters	มีอักขระควบคุมที่ไม่รองรับ
+~%d connected	เชื่อมต่อ ~%d เครื่อง
+Saved locally	บันทึกในแอป
+Wi-Fi info not confirmed by the car yet. Open Tweaks to verify.	ระบบรถยังไม่ยืนยันข้อมูล Wi-Fi เปิดหน้าเครื่องมือเพิ่มเติมเพื่อตรวจสอบหรือแก้ไข

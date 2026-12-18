@@ -1,17 +1,22 @@
 package org.triprecorderng;
 
+import java.nio.charset.StandardCharsets;
+
 /** Pure-Java unit tests for QrCode and HotspotStats (run in CI without Android SDK). */
 public final class HotspotTest {
     public static void main(String[] args) {
         testWifiPayloadEscaping();
         testCredentialValidation();
+        testQrEligibility();
+        testTetheringErrorClassification();
         testToolLogSanitization();
         testParseH1();
-        testQrCodeStructureAcrossVersions();
+        testQrCodeStructureAndIndependentDecode();
         testHotspotInterfaceScoring();
         testProcNetDevAndArp();
         testByteAndRateFormatting();
-        testSessionCounter();
+        testSessionCounterAndMixedEstimate();
+        testStateGuardUnknownAndTransitions();
         System.out.println("HotspotTest passed");
     }
 
@@ -30,36 +35,68 @@ public final class HotspotTest {
         eq("empty_ssid", HotspotStats.validateCredentials("   ", "pass1234", false), "blank SSID rejected");
         eq("ssid_too_long", HotspotStats.validateCredentials(repeat('A', 33), "pass1234", false), "33-byte ASCII SSID rejected");
         eq("ssid_too_long", HotspotStats.validateCredentials("รถไฟฟ้าบีวายดีแอตโต้สาม", "pass1234", false), "UTF-8 >32 bytes Thai SSID rejected");
+        eq("invalid_chars", HotspotStats.validateCredentials("BYD\nBad", "pass1234", false), "newline in SSID rejected");
+        eq("invalid_chars", HotspotStats.validateCredentials("BYD-Atto3", "pass123\n4", false), "newline in WPA password rejected");
+        eq("invalid_chars", HotspotStats.validateCredentials("BYD-Atto3", "pass123\0", false), "NUL in WPA password rejected");
         eq("empty_pass", HotspotStats.validateCredentials("BYD-Atto3", "", false), "blank WPA password rejected (never open)");
         eq("short_pass", HotspotStats.validateCredentials("BYD-Atto3", "1234567", false), "7-char WPA password rejected");
         eq("pass_too_long", HotspotStats.validateCredentials("BYD-Atto3", repeat('P', 64), false), "64-byte WPA password rejected");
         eq(null, HotspotStats.validateCredentials("BYD-Atto3", repeat('P', 63), false), "63-byte WPA password accepted");
     }
 
+    private static void testQrEligibility() {
+        check(!HotspotStats.qrEligible(false, "BYD_Atto3", "pass1234", false), "unconfirmed WPA must not be eligible for Scan-to-connect QR");
+        check(!HotspotStats.qrEligible(false, "BYD_Open", "", true), "unconfirmed Open must not be eligible for Scan-to-connect QR");
+        check(HotspotStats.qrEligible(true, "BYD_Atto3", "pass1234", false), "confirmed WPA eligible for QR");
+        check(HotspotStats.qrEligible(true, "BYD_Open", "", true), "confirmed Open eligible for QR");
+        check(!HotspotStats.qrEligible(true, "BYD_Atto3", "", false), "confirmed WPA with missing pass still withheld");
+    }
+
+    private static void testTetheringErrorClassification() {
+        check(HotspotStats.isTetheringRefusal("SecurityException"), "SecurityException is explicit refusal");
+        check(HotspotStats.isTetheringRefusal("tether_refused_5"), "tether_refused_5 is explicit refusal");
+        check(HotspotStats.isTetheringRefusal("ap_only_unconfirmed"), "ap_only_unconfirmed must not fall back");
+        check(HotspotStats.isTetheringRefusal("timeout"), "timeout must not silently fall back to local AP");
+        check(!HotspotStats.isTetheringRefusal("NoSuchMethodException"), "missing API allows next method");
+        check(!HotspotStats.isTetheringRefusal("no_tethering_service"), "missing service allows next method");
+        check(!HotspotStats.isTetheringRefusal("unsupported"), "unsupported allows next method");
+    }
+
     private static void testToolLogSanitization() {
         String secret = "SuperSecretPass99!";
-        String raw = "result=saved\nstate=13\nssid=MyCar\npass=" + secret + "\nopen=0\n";
+        String raw = "ready=1\nresult=saved\nstate=13\nssid=MyCar\npass=" + secret + "\nopen=0\n"
+                + "result=saved pass=" + secret + "\nstate=13 extra\n";
         String safe = HotspotStats.sanitizeToolLog(raw);
-        eq("result=saved state=13", safe, "keeps only result and state");
+        eq("result=saved state=13", safe, "keeps only strictly allowlisted result and state tokens");
         check(!safe.contains(secret), "synthetic secret must never appear in sanitized diagnostic log");
         check(!safe.contains("pass="), "pass= key stripped from diagnostic log");
+        check(!safe.contains("ready="), "ready= marker stripped from diagnostic log");
+        eq("result=failed:tether_refused_5 state=-1",
+                HotspotStats.sanitizeToolLog("result=failed:tether_refused_5\nstate=-1\n"),
+                "valid failure token and negative state preserved");
     }
 
     private static void testParseH1() {
         String[] ok = HotspotStats.parseH1("h1 13 ap0 192.168.43.1 1000 2000 2 0 QllE cGFzczEyMzQ=");
         check(ok != null && ok.length == 10 && "13".equals(ok[1]), "valid 10-token h1 parsed");
+        check(HotspotStats.parseH1("h1 11 - - -1 -1 0 -1 - -") != null, "unknown dash/negative-one fields accepted");
         check(HotspotStats.parseH1("h1 13 ap0 192.168.43.1") == null, "truncated h1 rejected");
         check(HotspotStats.parseH1("h1 99 ap0 192.168.43.1 0 0 0 0 - -") == null, "out-of-range apState rejected");
+        check(HotspotStats.parseH1("h1 13 ap0 192.168.43.1 -2 0 0 0 - -") == null, "counter below -1 rejected");
+        check(HotspotStats.parseH1("h1 13 ap0 192.168.43.1 0 -5 0 0 - -") == null, "rx counter below -1 rejected");
         check(HotspotStats.parseH1("h1 13 ap0 192.168.43.1 0 0 -1 0 - -") == null, "negative clients rejected");
+        check(HotspotStats.parseH1("h1 13 ap0;bad 192.168.43.1 0 0 0 0 - -") == null, "invalid iface syntax rejected");
+        check(HotspotStats.parseH1("h1 13 ap0 999.168.43.1 0 0 0 0 - -") == null, "invalid IPv4 rejected");
+        check(HotspotStats.parseH1("h1 13 ap0 192.168.43.1 0 0 0 0 bad!b64 -") == null, "invalid Base64 token rejected");
         check(HotspotStats.parseH1("t1 1 2 3 4 5 6 7 8 9") == null, "wrong tag rejected");
     }
 
-    private static void testQrCodeStructureAcrossVersions() {
+    private static void testQrCodeStructureAndIndependentDecode() {
         String[] samples = {
-            "WIFI:T:nopass;S:BYD;;", // V2
+            "WIFI:T:nopass;S:BYD;;", // V2 (1 block)
             QrCode.wifiPayload("BYD_ATTO3_5G", "MySecretPass1234", false), // V3/V4
             QrCode.wifiPayload("VeryLongCarHotspotName_12345678",
-                    "SuperLongPassphraseWithNumbersAndSymbols!@#1234567890ABCDEF", false), // V5/V6
+                    "SuperLongPassphraseWithNumbersAndSymbols!@#1234567890ABCDEF", false), // V5/V6 (multi-block)
             repeat('A', 130), // V8 (multi-group RS)
             repeat('B', 200), // V10 (16-bit byte length indicator + multi-group RS)
         };
@@ -83,8 +120,152 @@ public final class HotspotTest {
             int c1 = readFormatCopy1(qr);
             int c2 = readFormatCopy2(qr);
             eq(c1, c2, "format info copies match for v" + qr.version);
+            // Independent matrix unmask, de-interleave, and UTF-8 byte-mode decode
+            String decoded = independentDecodeByteModeM(qr);
+            eq(sample, decoded, "independent QR decode matches payload for v" + qr.version);
         }
         check(QrCode.encode(repeat('X', 250)) == null, "oversized payload returns null");
+    }
+
+    /** Independent ISO/IEC 18004 Level-M byte-mode decoder verifying the rendered module matrix directly. */
+    private static String independentDecodeByteModeM(QrCode qr) {
+        int[][] specM = {
+            null,
+            {26, 10, 1, 16, 0, 0},
+            {44, 16, 1, 28, 0, 0},
+            {70, 26, 1, 44, 0, 0},
+            {100, 18, 2, 32, 0, 0},
+            {134, 24, 2, 43, 0, 0},
+            {172, 16, 4, 27, 0, 0},
+            {196, 18, 4, 31, 0, 0},
+            {242, 22, 2, 38, 2, 39},
+            {292, 22, 3, 36, 2, 37},
+            {346, 26, 4, 43, 1, 44},
+        };
+        int[][] align = {
+            null, {}, {6, 18}, {6, 22}, {6, 26}, {6, 30}, {6, 34},
+            {6, 22, 38}, {6, 24, 42}, {6, 26, 46}, {6, 28, 50},
+        };
+        int v = qr.version;
+        int n = qr.size;
+        int fmt = readFormatCopy1(qr) ^ 0x5412;
+        int ecIndicator = (fmt >>> 13) & 3;
+        eq(0, ecIndicator, "EC level M indicator (00)");
+        int mask = (fmt >>> 10) & 7;
+
+        boolean[][] func = new boolean[n][n];
+        for (int i = 0; i < n; i++) {
+            func[6][i] = true;
+            func[i][6] = true;
+        }
+        markSquare(func, n, 0, 0, 9);
+        markSquare(func, n, n - 8, 0, 8);
+        markSquare(func, n, 0, n - 8, 8);
+        for (int i = 0; i < 9; i++) {
+            func[8][i] = true;
+            func[i][8] = true;
+        }
+        for (int i = 0; i < 8; i++) {
+            func[8][n - 1 - i] = true;
+            func[n - 1 - i][8] = true;
+        }
+        int[] ap = align[v];
+        for (int i = 0; i < ap.length; i++) {
+            for (int j = 0; j < ap.length; j++) {
+                if ((i == 0 && j == 0) || (i == 0 && j == ap.length - 1) || (i == ap.length - 1 && j == 0)) continue;
+                markSquare(func, n, ap[i] - 2, ap[j] - 2, 5);
+            }
+        }
+        if (v >= 7) {
+            for (int i = 0; i < 18; i++) {
+                int a = n - 11 + (i % 3);
+                int b = i / 3;
+                func[b][a] = true;
+                func[a][b] = true;
+            }
+        }
+
+        int[] sp = specM[v];
+        byte[] raw = new byte[sp[0]];
+        int bitIdx = 0;
+        boolean up = true;
+        for (int right = n - 1; right >= 1; right -= 2) {
+            if (right == 6) right = 5;
+            for (int step = 0; step < n; step++) {
+                int y = up ? n - 1 - step : step;
+                for (int j = 0; j < 2; j++) {
+                    int x = right - j;
+                    if (!func[y][x] && bitIdx < raw.length * 8) {
+                        boolean dark = qr.get(x, y) ^ maskBit(mask, x, y);
+                        if (dark) raw[bitIdx >>> 3] |= (byte) (1 << (7 - (bitIdx & 7)));
+                        bitIdx++;
+                    }
+                }
+            }
+            up = !up;
+        }
+
+        // De-interleave data codewords from blocks
+        int g1B = sp[2], g1D = sp[3], g2B = sp[4], g2D = sp[5];
+        int numBlocks = g1B + g2B;
+        byte[][] blocks = new byte[numBlocks][];
+        for (int b = 0; b < numBlocks; b++) blocks[b] = new byte[b < g1B ? g1D : g2D];
+        int pos = 0;
+        int maxD = Math.max(g1D, g2D);
+        for (int i = 0; i < maxD; i++) {
+            for (int b = 0; b < numBlocks; b++) {
+                if (i < blocks[b].length) blocks[b][i] = raw[pos++];
+            }
+        }
+        byte[] data = new byte[g1B * g1D + g2B * g2D];
+        int dPos = 0;
+        for (byte[] blk : blocks) {
+            System.arraycopy(blk, 0, data, dPos, blk.length);
+            dPos += blk.length;
+        }
+
+        int mode = readBits(data, 0, 4);
+        eq(4, mode, "byte mode indicator");
+        int countBits = v <= 9 ? 8 : 16;
+        int len = readBits(data, 4, countBits);
+        byte[] payload = new byte[len];
+        for (int i = 0; i < len; i++) {
+            payload[i] = (byte) readBits(data, 4 + countBits + i * 8, 8);
+        }
+        return new String(payload, StandardCharsets.UTF_8);
+    }
+
+    private static void markSquare(boolean[][] f, int n, int x0, int y0, int side) {
+        for (int dy = 0; dy < side; dy++) {
+            for (int dx = 0; dx < side; dx++) {
+                int x = x0 + dx, y = y0 + dy;
+                if (x >= 0 && x < n && y >= 0 && y < n) f[y][x] = true;
+            }
+        }
+    }
+
+    private static boolean maskBit(int mask, int x, int y) {
+        switch (mask) {
+            case 0: return ((y + x) & 1) == 0;
+            case 1: return (y & 1) == 0;
+            case 2: return x % 3 == 0;
+            case 3: return (y + x) % 3 == 0;
+            case 4: return (((y / 2) + (x / 3)) & 1) == 0;
+            case 5: return ((y * x) % 2) + ((y * x) % 3) == 0;
+            case 6: return ((((y * x) % 2) + ((y * x) % 3)) & 1) == 0;
+            case 7: return ((((y + x) % 2) + ((y * x) % 3)) & 1) == 0;
+            default: return false;
+        }
+    }
+
+    private static int readBits(byte[] buf, int bitOffset, int count) {
+        int val = 0;
+        for (int i = 0; i < count; i++) {
+            int pos = bitOffset + i;
+            int bit = (buf[pos >>> 3] >>> (7 - (pos & 7))) & 1;
+            val = (val << 1) | bit;
+        }
+        return val;
     }
 
     private static void checkFinder(QrCode qr, int ox, int oy) {
@@ -155,10 +336,11 @@ public final class HotspotTest {
         eq("2.5 MB/s", HotspotStats.formatRate(2560L * 1024), "MB/s");
     }
 
-    private static void testSessionCounter() {
+    private static void testSessionCounterAndMixedEstimate() {
         HotspotStats.Counter c = new HotspotStats.Counter();
         c.sample("if:ap0", 1000, 500, 1000);
         eq(0L, c.totalBytes(), "baseline sample is 0");
+        check(!c.isMixedEstimate(), "pure ap0 session is not mixed estimate");
         c.sample("if:ap0", 2000, 750, 2000);
         eq(1250L, c.totalBytes(), "first delta total");
         eq(1000L, c.txBytes(), "tx delta");
@@ -173,8 +355,47 @@ public final class HotspotTest {
         long[] stale = c.snapshot(7000);
         eq(1650L, stale[0], "total preserved when stale");
         eq(0L, stale[3], "stale rate expires to 0 after 3.5s");
+        // Fallback to mobile makes session sticky mixedEstimate even after returning to if:ap0
+        c.sample("mobile", 5000, 5000, 8000);
+        c.sample("mobile", 5500, 5200, 9000);
+        check(c.isMixedEstimate(), "mobile fallback marks session as mixed estimate");
+        c.sample("if:ap0", 400, 150, 10000);
+        c.sample("if:ap0", 600, 250, 11000);
+        check(c.isMixedEstimate(), "mixed estimate remains sticky after returning to ap0");
         c.reset();
         eq(0L, c.totalBytes(), "reset zeroes totals");
+        check(!c.isMixedEstimate(), "reset clears mixed estimate flag");
+    }
+
+    private static void testStateGuardUnknownAndTransitions() {
+        HotspotStats.StateGuard g = new HotspotStats.StateGuard();
+        check(!g.apply(-1), "initial unknown does not reset");
+        check(!g.isEnabled() && g.effectiveApState() == -1, "initial unknown stays unknown (not Off)");
+
+        check(g.apply(13), "transition to ENABLED starts session");
+        check(g.isEnabled() && g.effectiveApState() == 13, "enabled after AP_STATE_ENABLED");
+
+        // 2 transient UNKNOWN polls preserve active state without wiping session counters
+        check(!g.apply(-1), "1st unknown poll must not reset counter");
+        check(g.isEnabled() && g.effectiveApState() == 13, "1st unknown stays within grace window");
+        check(!g.apply(-1), "2nd unknown poll must not reset counter");
+        check(g.isEnabled() && g.effectiveApState() == 13, "2nd unknown stays within grace window");
+
+        // 3rd consecutive UNKNOWN exits grace cleanly as UNKNOWN (-1) without wiping counter
+        check(!g.apply(-1), "3rd unknown poll does not wipe counter prematurely");
+        check(!g.isEnabled() && g.effectiveApState() == -1, "3rd unknown reports UNKNOWN state");
+
+        // Recovery to ENABLED resumes session without wiping counter
+        check(!g.apply(13), "recovery from transient unknown preserves counter");
+        check(g.isEnabled() && g.effectiveApState() == 13, "recovered to enabled");
+
+        // DISABLING reports 10 without prematurely resetting until confirmed DISABLED
+        check(!g.apply(10), "DISABLING does not wipe counter early");
+        check(!g.isEnabled() && g.effectiveApState() == 10, "DISABLING state preserved");
+
+        // Confirmed DISABLED resets session
+        check(g.apply(11), "confirmed DISABLED resets session");
+        check(!g.isEnabled() && g.effectiveApState() == 11, "DISABLED state confirmed");
     }
 
     private static String repeat(char ch, int n) {

@@ -114,51 +114,120 @@ final class HotspotStats {
         return String.format(Locale.US, "%.1f MB/s", mb);
     }
 
-    /** Validates SSID (1..32 UTF-8 bytes) and WPA passphrase (8..63 UTF-8 bytes when secured). Returns null if valid. */
+    /**
+     * Validates SSID (1..32 UTF-8 bytes) and WPA passphrase (at least 8 characters and 8..63 UTF-8 bytes
+     * when secured). Rejects ASCII control characters in both fields. Returns null if valid.
+     */
     static String validateCredentials(String ssid, String pass, boolean open) {
         String cleanSsid = ssid == null ? "" : ssid.trim();
         if (cleanSsid.isEmpty()) return "empty_ssid";
+        if (hasControlChars(cleanSsid)) return "invalid_chars";
         int ssidBytes = cleanSsid.getBytes(StandardCharsets.UTF_8).length;
         if (ssidBytes > 32) return "ssid_too_long";
         if (open) return null;
         String cleanPass = pass == null ? "" : pass;
         if (cleanPass.isEmpty()) return "empty_pass";
+        if (hasControlChars(cleanPass)) return "invalid_chars";
         int passBytes = cleanPass.getBytes(StandardCharsets.UTF_8).length;
         if (cleanPass.length() < 8 || passBytes < 8) return "short_pass";
         if (passBytes > 63) return "pass_too_long";
         return null;
     }
 
+    static boolean hasControlChars(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch < 0x20 || ch == 0x7F) return true;
+        }
+        return false;
+    }
+
+    /** True only when credentials are OS-confirmed and produce a non-empty Wi-Fi QR payload. */
+    static boolean qrEligible(boolean credentialsConfirmed, String ssid, String pass, boolean open) {
+        return credentialsConfirmed && !QrCode.wifiPayload(ssid, pass, open).isEmpty();
+    }
+
     /**
-     * Extracts only non-secret status fields (result= and state=) from child tool output for diagnostics.
-     * Any credential-bearing or unrecognized lines are dropped so secrets never reach Diag logs.
+     * Classifies a tethering error token: true means explicit refusal, runtime failure, or timeout
+     * (must NOT silently fall back to Wi-Fi-only SoftAP); false means API/service unavailable.
+     */
+    static boolean isTetheringRefusal(String err) {
+        if (err == null || err.isEmpty()) return false;
+        return !("unsupported".equals(err)
+                || "NoSuchMethodException".equals(err)
+                || "ClassNotFoundException".equals(err)
+                || "NoSuchFieldException".equals(err)
+                || "no_tethering_service".equals(err)
+                || "no_connectivity_manager".equals(err)
+                || "no_connectivity_service".equals(err));
+    }
+
+    /**
+     * Extracts only strictly allowlisted non-secret status fields (result=<token> and state=<int>)
+     * from child tool output for diagnostics. Arbitrary text or secret lines are dropped.
      */
     static String sanitizeToolLog(String rawOutput) {
         if (rawOutput == null || rawOutput.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
         for (String line : rawOutput.split("\n")) {
             String t = line.trim();
-            if (t.startsWith("result=") || t.startsWith("state=")) {
-                if (sb.length() > 0) sb.append(' ');
-                sb.append(t);
+            if (t.startsWith("result=")) {
+                String val = t.substring("result=".length());
+                if (isSafeStatusToken(val)) {
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append("result=").append(val);
+                }
+            } else if (t.startsWith("state=")) {
+                String val = t.substring("state=".length());
+                if (isSafeStateInt(val)) {
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append("state=").append(val);
+                }
             }
         }
         return sb.toString();
     }
 
+    private static boolean isSafeStatusToken(String s) {
+        if (s == null || s.isEmpty() || s.length() > 48) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ':' || c == '.';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean isSafeStateInt(String s) {
+        if (s == null || s.isEmpty() || s.length() > 4) return false;
+        int start = s.charAt(0) == '-' ? 1 : 0;
+        if (start >= s.length()) return false;
+        for (int i = start; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
     /**
-     * Strictly validates a helper "h1 ..." wire reply (exact 10 space-separated tokens, bounded integers).
+     * Strictly validates a helper "h1 ..." wire reply (exact 10 space-separated tokens, bounded integers,
+     * valid interface/IPv4 syntax, non-negative/unknown byte counters, and Base64 credential tokens).
      * Returns the 10 tokens or null if malformed.
      */
     static String[] parseH1(String line) {
-        if (line == null || !line.startsWith("h1 ")) return null;
+        if (line == null || line.length() > 1024 || !line.startsWith("h1 ")) return null;
         String[] p = line.split(" ");
         if (p.length != 10 || !"h1".equals(p[0])) return null;
+        if (!isValidIfaceToken(p[2]) || !isValidIpv4Token(p[3])) return null;
+        if (!isValidB64Token(p[8]) || !isValidB64Token(p[9])) return null;
         try {
             int apState = Integer.parseInt(p[1]);
             if (apState < -1 || apState > 20) return null;
-            Long.parseLong(p[4]);
-            Long.parseLong(p[5]);
+            long tx = Long.parseLong(p[4]);
+            long rx = Long.parseLong(p[5]);
+            if (tx < -1L || rx < -1L) return null;
             int clients = Integer.parseInt(p[6]);
             if (clients < 0 || clients > 256) return null;
             int open = Integer.parseInt(p[7]);
@@ -169,9 +238,122 @@ final class HotspotStats {
         }
     }
 
+    private static boolean isValidIfaceToken(String s) {
+        if ("-".equals(s)) return true;
+        if (s == null || s.isEmpty() || s.length() > 32) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean isValidIpv4Token(String s) {
+        if ("-".equals(s)) return true;
+        if (s == null || s.length() < 7 || s.length() > 15) return false;
+        String[] octets = s.split("\\.", -1);
+        if (octets.length != 4) return false;
+        for (String o : octets) {
+            if (o.isEmpty() || o.length() > 3) return false;
+            try {
+                int v = Integer.parseInt(o);
+                if (v < 0 || v > 255) return false;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isValidB64Token(String s) {
+        if ("-".equals(s)) return true;
+        if (s == null || s.isEmpty() || s.length() > 256) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Pure-Java session state guard: distinguishes UNKNOWN, DISABLING, and confirmed DISABLED/FAILED so
+     * transient unreadable polls do not wipe session totals or flap the overlay off prematurely.
+     */
+    static final class StateGuard {
+        static final int UNKNOWN_GRACE_POLLS = 3;
+        private static final int AP_DISABLING = 10;
+        private static final int AP_DISABLED = 11;
+        private static final int AP_ENABLING = 12;
+        private static final int AP_ENABLED = 13;
+        private static final int AP_FAILED = 14;
+
+        private boolean sessionActive;
+        private boolean enabled;
+        private int effectiveApState = -1;
+        private int unknownStreak;
+
+        synchronized void reset() {
+            sessionActive = false;
+            enabled = false;
+            effectiveApState = -1;
+            unknownStreak = 0;
+        }
+
+        /**
+         * Applies a new AP state reading. Returns true when a confirmed session boundary requires
+         * resetting session counters (new start from non-active, or confirmed stop/fail).
+         */
+        synchronized boolean apply(int rawApState) {
+            if (rawApState == AP_ENABLED) {
+                boolean freshStart = !sessionActive;
+                sessionActive = true;
+                enabled = true;
+                effectiveApState = AP_ENABLED;
+                unknownStreak = 0;
+                return freshStart;
+            }
+            if (rawApState == AP_DISABLED || rawApState == AP_FAILED) {
+                boolean wasActive = sessionActive;
+                sessionActive = false;
+                enabled = false;
+                effectiveApState = rawApState;
+                unknownStreak = 0;
+                return wasActive;
+            }
+            if (rawApState == AP_DISABLING || rawApState == AP_ENABLING) {
+                enabled = false;
+                effectiveApState = rawApState;
+                unknownStreak = 0;
+                return false;
+            }
+            // Transient UNKNOWN (< 0): tolerate brief read failures while active without wiping counters
+            if (enabled) {
+                unknownStreak++;
+                if (unknownStreak < UNKNOWN_GRACE_POLLS) {
+                    effectiveApState = AP_ENABLED;
+                    return false;
+                }
+                enabled = false;
+                effectiveApState = -1;
+                return false;
+            }
+            effectiveApState = -1;
+            return false;
+        }
+
+        synchronized boolean isEnabled() { return enabled; }
+        synchronized int effectiveApState() { return effectiveApState; }
+        synchronized int unknownStreak() { return unknownStreak; }
+    }
+
     /**
      * Tracks shared bytes across samples for one session using a monotonic clock.
-     * Handles interface changes, counter resets, atomic snapshot reads, and stale-rate expiration.
+     * Handles interface changes, counter resets, atomic snapshot reads, mixed-estimate stickiness,
+     * and stale-rate expiration.
      */
     static final class Counter {
         static final long RATE_STALE_MS = 3500L;
@@ -183,6 +365,7 @@ final class HotspotStats {
         private long totalTx;
         private long totalRx;
         private long rateBytesPerSec;
+        private boolean mixedEstimate;
 
         synchronized void reset() {
             lastSource = "";
@@ -192,6 +375,7 @@ final class HotspotStats {
             totalTx = 0;
             totalRx = 0;
             rateBytesPerSec = 0;
+            mixedEstimate = false;
         }
 
         /** Feeds a raw cumulative reading (tx = sent to clients, rx = received from clients) using monotonic nowMs. */
@@ -199,6 +383,9 @@ final class HotspotStats {
             if (source == null || rawTx < 0 || rawRx < 0) {
                 rateBytesPerSec = 0;
                 return;
+            }
+            if ("mobile".equals(source)) {
+                mixedEstimate = true;
             }
             if (!source.equals(lastSource) || lastTx < 0 || lastRx < 0 || nowMs < lastAtMs) {
                 lastSource = source;
@@ -229,6 +416,9 @@ final class HotspotStats {
                     ? rateBytesPerSec : 0L;
             return new long[]{totalTx + totalRx, totalTx, totalRx, rate};
         }
+
+        /** True once any sample in this session came from the cellular fallback counter (sticky until reset). */
+        synchronized boolean isMixedEstimate() { return mixedEstimate; }
 
         synchronized long totalBytes() { return totalTx + totalRx; }
         synchronized long txBytes() { return totalTx; }

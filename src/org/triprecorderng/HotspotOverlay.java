@@ -13,6 +13,8 @@ import android.graphics.PixelFormat;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.transition.AutoTransition;
@@ -26,6 +28,7 @@ import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
@@ -86,6 +89,8 @@ final class HotspotOverlay {
     private static final PathInterpolator EASE_IN_OUT = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
     private static final PathInterpolator EASE_EXIT = new PathInterpolator(0.4f, 0f, 1f, 1f);
 
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+
     private static WindowManager windows;
     private static WindowManager.LayoutParams lp;
     private static FrameLayout root;
@@ -93,8 +98,10 @@ final class HotspotOverlay {
     private static WindowManager outgoingWm;
     private static ValueAnimator snapAnimator;
     private static LinearLayout pillView;
+    private static View panelContainer;
     private static LinearLayout panelView;
     private static boolean shownLight;
+    private static SharedMotionController.Mode shownMotion = SharedMotionController.Mode.REDUCED;
     private static int generation;
 
     // Pill views (always display live speed, total data used, and IP)
@@ -138,22 +145,39 @@ final class HotspotOverlay {
         return root != null;
     }
 
-    /** Shows, updates, or smoothly hides the floating overlay to match hotspot state, permissions, and OEM screens. */
+    /** Immediately detaches the overlay on safety/OEM preemption (screen off, BlindSpot, reverse gear). Safe from any thread. */
+    static void preemptForSafety() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            hide();
+        } else {
+            mainHandler.post(new Runnable() {
+                @Override public void run() {
+                    hide();
+                }
+            });
+        }
+    }
+
+    /** Shows, updates, or hides the floating overlay to match hotspot state, permissions, and safety preemption. */
     static void sync(Context ctx, Hotspot.Snapshot snap) {
         lastSnap = snap != null ? snap : Hotspot.EMPTY;
-        boolean permitted = Settings.canDrawOverlays(ctx);
-        boolean suppressed = !isScreenInteractive(ctx) || BlindSpot.state() == BlindSpot.SHOWING;
-        boolean want = lastSnap.enabled && Prefs.hotspotFloating(ctx) && permitted && !suppressed;
+        Context app = ctx.getApplicationContext();
+        SharedMotionController.Mode motion = Prefs.motionMode(app);
+        shownMotion = motion;
+        boolean permitted = Settings.canDrawOverlays(app);
+        boolean suppressed = !isScreenInteractive(app)
+                || BlindSpot.state() == BlindSpot.SHOWING
+                || Hotspot.isReverseGear();
+        boolean want = lastSnap.enabled && Prefs.hotspotFloating(app) && permitted && !suppressed;
         if (!want) {
-            if (!permitted) {
+            if (!permitted || suppressed || motion == SharedMotionController.Mode.OFF) {
                 hide();
             } else {
-                hideAnimated();
+                hideAnimated(motion);
             }
             return;
         }
         recordRateSample(lastSnap.rateBytesPerSec);
-        Context app = ctx.getApplicationContext();
         boolean light = Prefs.lightAppearance(app);
         if (root != null && shownLight != light) {
             boolean keepExpanded = expanded;
@@ -163,21 +187,22 @@ final class HotspotOverlay {
             qrShown = keepQr;
         }
         if (root == null) {
-            show(app, light);
+            show(app, light, motion);
         }
         updateViews(app, lastSnap);
     }
 
+    /** Fail-safe screen check: if PowerManager cannot be read, suppress overlay rather than assuming safe. */
     private static boolean isScreenInteractive(Context ctx) {
         try {
             PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
-            return pm == null || pm.isInteractive();
+            return pm != null && pm.isInteractive();
         } catch (Throwable ignored) {
-            return true;
+            return false;
         }
     }
 
-    /** Immediately detaches any active or outgoing overlay without animation (used on shutdown/permission loss). */
+    /** Immediately detaches any active or outgoing overlay without animation (used on shutdown/permission loss/safety). */
     static void hide() {
         generation++;
         resetHistory();
@@ -187,7 +212,7 @@ final class HotspotOverlay {
     }
 
     /** Marks the overlay non-touchable immediately, then scales and fades it out before detaching. */
-    private static void hideAnimated() {
+    private static void hideAnimated(SharedMotionController.Mode motion) {
         final FrameLayout out = root;
         final WindowManager wm = windows;
         final WindowManager.LayoutParams outLp = lp;
@@ -213,12 +238,14 @@ final class HotspotOverlay {
         outgoingView = out;
         outgoingWm = wm;
 
+        long dur = motion == SharedMotionController.Mode.FULL ? 170 : 110;
+        float endScale = motion == SharedMotionController.Mode.FULL ? 0.86f : 0.96f;
         out.animate().cancel();
         out.animate()
                 .alpha(0f)
-                .scaleX(0.86f)
-                .scaleY(0.86f)
-                .setDuration(170)
+                .scaleX(endScale)
+                .scaleY(endScale)
+                .setDuration(dur)
                 .setInterpolator(EASE_EXIT)
                 .setListener(new AnimatorListenerAdapter() {
                     @Override public void onAnimationEnd(Animator animation) {
@@ -279,6 +306,7 @@ final class HotspotOverlay {
         windows = null;
         lp = null;
         pillView = null;
+        panelContainer = null;
         panelView = null;
         pillDot = null;
         pillRate = null;
@@ -335,7 +363,7 @@ final class HotspotOverlay {
         }
     }
 
-    private static void show(final Context ctx, boolean light) {
+    private static void show(final Context ctx, boolean light, SharedMotionController.Mode motion) {
         try {
             cancelSnapAnimator();
             clearOutgoingImmediate();
@@ -344,6 +372,7 @@ final class HotspotOverlay {
 
             generation++;
             shownLight = light;
+            shownMotion = motion;
             Palette p = Palette.of(light);
             root = new FrameLayout(ctx);
             root.setClipChildren(false);
@@ -351,12 +380,22 @@ final class HotspotOverlay {
             int pad = dp(ctx, 8);
             root.setPadding(pad, pad, pad, pad);
 
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            int topSafe = safeTopInset(ctx);
+
             pillView = buildPill(ctx, p);
             panelView = buildPanel(ctx, p);
+            int maxPanelH = Math.max(dp(ctx, 220), dm.heightPixels - topSafe - dp(ctx, 24));
+            MaxHeightScrollView panelScroll = new MaxHeightScrollView(ctx, maxPanelH);
+            panelScroll.setVerticalScrollBarEnabled(false);
+            panelScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+            panelScroll.addView(panelView, new FrameLayout.LayoutParams(-2, -2));
+            panelContainer = panelScroll;
+
             pillView.setVisibility(expanded ? View.GONE : View.VISIBLE);
-            panelView.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            panelContainer.setVisibility(expanded ? View.VISIBLE : View.GONE);
             root.addView(pillView, new FrameLayout.LayoutParams(-2, -2));
-            root.addView(panelView, new FrameLayout.LayoutParams(-2, -2));
+            root.addView(panelContainer, new FrameLayout.LayoutParams(-2, -2));
 
             lp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -367,8 +406,6 @@ final class HotspotOverlay {
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
 
-            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-            int topSafe = safeTopInset(ctx);
             int[] saved = Prefs.hotspotFloatPlace(ctx);
             if (saved != null) {
                 lp.x = Math.max(dp(ctx, 8), Math.min(dm.widthPixels - dp(ctx, 160), saved[0]));
@@ -389,21 +426,27 @@ final class HotspotOverlay {
                 }
             });
 
-            // Motion-minimal entrance: gentle rise + scale-in + fade
-            root.setAlpha(0f);
-            root.setScaleX(0.86f);
-            root.setScaleY(0.86f);
-            root.setTranslationY(dp(ctx, 8));
-            windows.addView(root, lp);
-            clampOnScreen(ctx, owner);
-            root.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .translationY(0f)
-                    .setDuration(260)
-                    .setInterpolator(EASE_OUT_EXPO)
-                    .start();
+            if (motion == SharedMotionController.Mode.OFF) {
+                windows.addView(root, lp);
+                clampOnScreen(ctx, owner);
+            } else {
+                // Motion-minimal entrance: gentle rise + scale-in + fade (reduced when mode == REDUCED)
+                boolean full = motion == SharedMotionController.Mode.FULL;
+                root.setAlpha(0f);
+                root.setScaleX(full ? 0.86f : 0.96f);
+                root.setScaleY(full ? 0.86f : 0.96f);
+                root.setTranslationY(full ? dp(ctx, 8) : 0f);
+                windows.addView(root, lp);
+                clampOnScreen(ctx, owner);
+                root.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .translationY(0f)
+                        .setDuration(full ? 260 : 120)
+                        .setInterpolator(EASE_OUT_EXPO)
+                        .start();
+            }
         } catch (Throwable t) {
             Diag.log("hotspot overlay failed", t);
             clearRefs();
@@ -452,11 +495,14 @@ final class HotspotOverlay {
         col.addView(pillIp);
         pill.addView(col);
 
-        pill.setOnTouchListener(new DragListener(ctx, pill, true, new Runnable() {
-            @Override public void run() {
+        pill.setClickable(true);
+        pill.setContentDescription(L.t("Hotspot"));
+        pill.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
                 setExpanded(ctx, true);
             }
-        }));
+        });
+        pill.setOnTouchListener(new DragListener(ctx, pill, true, true));
         return pill;
     }
 
@@ -497,8 +543,9 @@ final class HotspotOverlay {
                 setExpanded(ctx, false);
             }
         });
+        closeBtn.setContentDescription(L.t("Hide"));
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(ctx, 30), dp(ctx, 30)));
-        header.setOnTouchListener(new DragListener(ctx, null, false, null));
+        header.setOnTouchListener(new DragListener(ctx, null, false, false));
         panel.addView(header);
 
         // Hero live speed + smooth Bezier sparkline (no boxed card clutter)
@@ -654,10 +701,12 @@ final class HotspotOverlay {
         attachPressMotion(qrBtn);
         qrBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                AutoTransition tr = new AutoTransition();
-                tr.setDuration(220);
-                tr.setInterpolator(EASE_IN_OUT);
-                if (panelView != null) TransitionManager.beginDelayedTransition(panelView, tr);
+                if (shownMotion != SharedMotionController.Mode.OFF && panelView != null) {
+                    AutoTransition tr = new AutoTransition();
+                    tr.setDuration(shownMotion == SharedMotionController.Mode.FULL ? 220 : 120);
+                    tr.setInterpolator(EASE_IN_OUT);
+                    TransitionManager.beginDelayedTransition(panelView, tr);
+                }
                 qrShown = !qrShown;
                 updateViews(ctx, lastSnap);
                 clampOnScreen(ctx, root);
@@ -691,8 +740,8 @@ final class HotspotOverlay {
         if (expanded == open && root != null) return;
         expanded = open;
         if (!open) qrShown = false;
-        View showTarget = open ? panelView : pillView;
-        View hideTarget = open ? pillView : panelView;
+        View showTarget = open ? panelContainer : pillView;
+        View hideTarget = open ? pillView : panelContainer;
         if (hideTarget != null) {
             hideTarget.animate().cancel();
             hideTarget.setVisibility(View.GONE);
@@ -700,18 +749,26 @@ final class HotspotOverlay {
         if (showTarget != null) {
             showTarget.animate().cancel();
             showTarget.setVisibility(View.VISIBLE);
-            showTarget.setAlpha(0f);
-            showTarget.setScaleX(open ? 0.90f : 1.08f);
-            showTarget.setScaleY(open ? 0.90f : 1.08f);
-            showTarget.setTranslationY(open ? dp(ctx, -6) : dp(ctx, 4));
-            showTarget.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .translationY(0f)
-                    .setDuration(240)
-                    .setInterpolator(EASE_OUT_EXPO)
-                    .start();
+            if (shownMotion == SharedMotionController.Mode.OFF) {
+                showTarget.setAlpha(1f);
+                showTarget.setScaleX(1f);
+                showTarget.setScaleY(1f);
+                showTarget.setTranslationY(0f);
+            } else {
+                boolean full = shownMotion == SharedMotionController.Mode.FULL;
+                showTarget.setAlpha(0f);
+                showTarget.setScaleX(full ? (open ? 0.90f : 1.08f) : 0.97f);
+                showTarget.setScaleY(full ? (open ? 0.90f : 1.08f) : 0.97f);
+                showTarget.setTranslationY(full ? (open ? dp(ctx, -6) : dp(ctx, 4)) : 0f);
+                showTarget.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .translationY(0f)
+                        .setDuration(full ? 240 : 120)
+                        .setInterpolator(EASE_OUT_EXPO)
+                        .start();
+            }
         }
         updateViews(ctx, lastSnap);
         clampOnScreen(ctx, root);
@@ -753,7 +810,7 @@ final class HotspotOverlay {
         if (panelDot != null) panelDot.setActiveFlow(flowing);
 
         if (pillRate != null) pillRate.setText(rateStr);
-        if (pillData != null) pillData.setText(totalStr);
+        if (pillData != null) pillData.setText(s.mobileFallback ? "~" + totalStr : totalStr);
         if (pillIp != null) pillIp.setText(ipStr);
 
         if (panelTitle != null) {
@@ -761,7 +818,7 @@ final class HotspotOverlay {
         }
         if (panelClients != null) {
             if (s.clients > 0) {
-                panelClients.setText(L.f("%d connected", s.clients));
+                panelClients.setText(L.f("~%d connected", s.clients));
                 panelClients.setVisibility(View.VISIBLE);
             } else {
                 panelClients.setVisibility(View.GONE);
@@ -795,9 +852,9 @@ final class HotspotOverlay {
             qrSection.setVisibility(expanded && qrShown ? View.VISIBLE : View.GONE);
             if (expanded && qrShown) {
                 String payload = QrCode.wifiPayload(s.ssid, s.password, s.open);
-                boolean hasQr = !payload.isEmpty();
+                boolean verifiedQr = HotspotStats.qrEligible(s.credentialsConfirmed, s.ssid, s.password, s.open);
                 View qrFrame = (View) qrView.getParent();
-                if (hasQr) {
+                if (verifiedQr) {
                     qrFrame.setVisibility(View.VISIBLE);
                     qrView.setPayload(payload);
                     qrSsid.setText(s.ssid);
@@ -811,6 +868,9 @@ final class HotspotOverlay {
                     qrSsid.setVisibility(s.ssid.isEmpty() ? View.GONE : View.VISIBLE);
                     qrSsid.setText(s.ssid);
                     qrPass.setVisibility(View.GONE);
+                    qrMissing.setText(!payload.isEmpty() && !s.credentialsConfirmed
+                            ? L.t("Wi-Fi info not confirmed by the car yet. Open Tweaks to verify.")
+                            : L.t("Set hotspot name and password in Tweaks to generate QR code."));
                     qrMissing.setVisibility(View.VISIBLE);
                     openAppBtn.setVisibility(View.VISIBLE);
                 }
@@ -830,15 +890,20 @@ final class HotspotOverlay {
         }
     }
 
-    /** Subtle tactile press spring (scale down slightly on press, spring back on release). */
+    /** Subtle tactile press spring (skipped when app motion mode is Off). */
     private static void attachPressMotion(final View v) {
         v.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View view, MotionEvent e) {
+                if (shownMotion == SharedMotionController.Mode.OFF) return false;
                 int a = e.getActionMasked();
                 if (a == MotionEvent.ACTION_DOWN) {
                     view.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80).setInterpolator(EASE_EXIT).start();
                 } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(180).setInterpolator(new OvershootInterpolator(1.5f)).start();
+                    view.animate().scaleX(1f).scaleY(1f)
+                            .setDuration(shownMotion == SharedMotionController.Mode.FULL ? 180 : 100)
+                            .setInterpolator(shownMotion == SharedMotionController.Mode.FULL
+                                    ? new OvershootInterpolator(1.5f) : EASE_OUT_EXPO)
+                            .start();
                 }
                 return false;
             }
@@ -850,16 +915,16 @@ final class HotspotOverlay {
         private final Context ctx;
         private final View pressTarget;
         private final boolean snapEdge;
-        private final Runnable onTap;
+        private final boolean clickOnTap;
         private float downX, downY;
         private int startX, startY;
         private boolean moved;
 
-        DragListener(Context ctx, View pressTarget, boolean snapEdge, Runnable onTap) {
+        DragListener(Context ctx, View pressTarget, boolean snapEdge, boolean clickOnTap) {
             this.ctx = ctx;
             this.pressTarget = pressTarget;
             this.snapEdge = snapEdge;
-            this.onTap = onTap;
+            this.clickOnTap = clickOnTap;
         }
 
         @Override public boolean onTouch(View v, MotionEvent e) {
@@ -872,7 +937,7 @@ final class HotspotOverlay {
                     startX = lp.x;
                     startY = lp.y;
                     moved = false;
-                    if (pressTarget != null) {
+                    if (pressTarget != null && shownMotion != SharedMotionController.Mode.OFF) {
                         pressTarget.animate().scaleX(0.965f).scaleY(0.965f).setDuration(90).start();
                     }
                     return true;
@@ -882,10 +947,11 @@ final class HotspotOverlay {
                     if (!moved && Math.abs(dx) < SLOP_PX && Math.abs(dy) < SLOP_PX) return true;
                     moved = true;
                     DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                    int topSafe = safeTopInset(ctx);
                     int w = Math.max(root.getWidth(), dp(ctx, 80));
                     int h = Math.max(root.getHeight(), dp(ctx, 48));
                     lp.x = Math.max(0, Math.min(Math.max(0, dm.widthPixels - w), startX + Math.round(dx)));
-                    lp.y = Math.max(0, Math.min(Math.max(0, dm.heightPixels - h), startY + Math.round(dy)));
+                    lp.y = Math.max(topSafe, Math.min(Math.max(topSafe, dm.heightPixels - h), startY + Math.round(dy)));
                     try {
                         windows.updateViewLayout(root, lp);
                     } catch (Throwable ignored) {
@@ -895,16 +961,19 @@ final class HotspotOverlay {
                 }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (pressTarget != null) {
+                    if (pressTarget != null && shownMotion != SharedMotionController.Mode.OFF) {
                         pressTarget.animate().scaleX(1f).scaleY(1f)
-                                .setDuration(200).setInterpolator(new OvershootInterpolator(1.5f)).start();
+                                .setDuration(shownMotion == SharedMotionController.Mode.FULL ? 200 : 100)
+                                .setInterpolator(shownMotion == SharedMotionController.Mode.FULL
+                                        ? new OvershootInterpolator(1.5f) : EASE_OUT_EXPO)
+                                .start();
                     }
                     if (moved) {
                         if (snapEdge) {
                             animateEdgeSnap(ctx);
                         }
-                    } else if (e.getActionMasked() == MotionEvent.ACTION_UP && onTap != null) {
-                        onTap.run();
+                    } else if (e.getActionMasked() == MotionEvent.ACTION_UP && clickOnTap) {
+                        v.performClick();
                     }
                     return true;
                 default:
@@ -933,8 +1002,17 @@ final class HotspotOverlay {
         final FrameLayout owner = root;
         final int endX = targetX;
         cancelSnapAnimator();
+        if (shownMotion == SharedMotionController.Mode.OFF) {
+            lp.x = endX;
+            try {
+                windows.updateViewLayout(owner, lp);
+            } catch (Throwable ignored) {
+                // detached
+            }
+            return;
+        }
         snapAnimator = ValueAnimator.ofInt(fromX, endX);
-        snapAnimator.setDuration(220);
+        snapAnimator.setDuration(shownMotion == SharedMotionController.Mode.FULL ? 220 : 110);
         snapAnimator.setInterpolator(EASE_IN_OUT);
         snapAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override public void onAnimationUpdate(ValueAnimator a) {
@@ -951,6 +1029,21 @@ final class HotspotOverlay {
             }
         });
         snapAnimator.start();
+    }
+
+    /** ScrollView capped to display height so the expanded card and Turn Off stay reachable on short displays. */
+    private static final class MaxHeightScrollView extends ScrollView {
+        private final int maxHeightPx;
+
+        MaxHeightScrollView(Context c, int maxHeightPx) {
+            super(c);
+            this.maxHeightPx = maxHeightPx;
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int maxSpec = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST);
+            super.onMeasure(widthMeasureSpec, maxSpec);
+        }
     }
 
     /** Minimalist live indicator dot with a gentle breathing halo that responds to active data flow. */
@@ -980,7 +1073,9 @@ final class HotspotOverlay {
         }
 
         private void syncPulse() {
-            boolean visible = isAttachedToWindow() && isShown() && ValueAnimator.areAnimatorsEnabled();
+            boolean visible = isAttachedToWindow() && isShown()
+                    && ValueAnimator.areAnimatorsEnabled()
+                    && shownMotion == SharedMotionController.Mode.FULL;
             if (visible && pulse == null) {
                 pulse = ValueAnimator.ofFloat(0f, 1f);
                 pulse.setDuration(activeFlow ? 1500 : 2600);
@@ -1077,7 +1172,12 @@ final class HotspotOverlay {
                 invalidate();
                 return;
             }
-            if (count == 0 || !isShown() || !ValueAnimator.areAnimatorsEnabled()) {
+            if (count == 0 || !isShown() || !ValueAnimator.areAnimatorsEnabled()
+                    || shownMotion == SharedMotionController.Mode.OFF) {
+                if (morph != null) {
+                    morph.cancel();
+                    morph = null;
+                }
                 for (int i = 0; i < clamped; i++) {
                     shown[i] = samples[i];
                     start[i] = samples[i];
@@ -1094,7 +1194,7 @@ final class HotspotOverlay {
             count = clamped;
             if (morph != null) morph.cancel();
             morph = ValueAnimator.ofFloat(0f, 1f);
-            morph.setDuration(380);
+            morph.setDuration(shownMotion == SharedMotionController.Mode.FULL ? 380 : 180);
             morph.setInterpolator(EASE_IN_OUT);
             morph.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
                 @Override public void onAnimationUpdate(ValueAnimator a) {
@@ -1106,6 +1206,23 @@ final class HotspotOverlay {
                 }
             });
             morph.start();
+        }
+
+        private void cancelMorphIfHidden() {
+            if (!isShown() && morph != null) {
+                morph.cancel();
+                morph = null;
+            }
+        }
+
+        @Override protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, visibility);
+            cancelMorphIfHidden();
+        }
+
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            cancelMorphIfHidden();
         }
 
         @Override protected void onDetachedFromWindow() {

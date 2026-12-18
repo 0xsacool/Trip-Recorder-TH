@@ -38,6 +38,7 @@ final class TweaksPage {
     private TextView hotspotState;
     private Kit.SwitchView hotspotSwitch;
     private Kit.Row hotspotAllowRow;
+    private Kit.Row hotspotSysRow;
     private LinearLayout hotspotLiveBox;
     private TextView hotspotIpValue;
     private TextView hotspotClientsValue;
@@ -257,6 +258,19 @@ final class TweaksPage {
         hotspotAllowRow.divider();
         card.addView(hotspotAllowRow.view, new LinearLayout.LayoutParams(-1, -2));
 
+        // Fallback to Android system hotspot/wireless settings when firmware refuses direct toggle
+        hotspotSysRow = k.buttonRow(L.t("Open system hotspot settings"),
+                L.t("If the car blocks automatic toggle, turn hotspot on or off in Android Settings."),
+                L.t("Open"), true);
+        hotspotSysRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                openSystemHotspotSettings();
+            }
+        });
+        hotspotSysRow.divider();
+        hotspotSysRow.setVisible(false);
+        card.addView(hotspotSysRow.view, new LinearLayout.LayoutParams(-1, -2));
+
         // Live IP & shared data box (visible while hotspot is active)
         hotspotLiveBox = k.column();
         hotspotLiveBox.addView(k.line(16));
@@ -370,16 +384,52 @@ final class TweaksPage {
         }
     }
 
+    private void openSystemHotspotSettings() {
+        String[] actions = new String[]{
+            "android.settings.TETHER_SETTINGS",
+            android.provider.Settings.ACTION_WIRELESS_SETTINGS,
+            android.provider.Settings.ACTION_WIFI_SETTINGS,
+            android.provider.Settings.ACTION_SETTINGS
+        };
+        for (String action : actions) {
+            try {
+                c.startActivity(new android.content.Intent(action));
+                return;
+            } catch (Throwable ignored) {
+                // try next settings screen
+            }
+        }
+    }
+
     private void showHotspotQrDialog() {
-        Hotspot.Snapshot s = Hotspot.snapshot();
-        String payload = QrCode.wifiPayload(s.ssid, s.password, s.open);
+        final Hotspot.Snapshot s = Hotspot.snapshot();
+        final String payload = QrCode.wifiPayload(s.ssid, s.password, s.open);
         if (payload.isEmpty()) {
             showHotspotEditDialog();
             return;
         }
+        if (!s.credentialsConfirmed) {
+            Ui.show(new android.app.AlertDialog.Builder(c)
+                    .setTitle(L.t("Unverified Wi-Fi info"))
+                    .setMessage(L.t("This hotspot configuration has not been confirmed by the car yet. Show QR using the saved value anyway?"))
+                    .setNeutralButton(L.t("Edit"), (d, w) -> showHotspotEditDialog())
+                    .setNegativeButton(L.t("Cancel"), null)
+                    .setPositiveButton(L.t("Show saved QR"), (d, w) -> presentHotspotQrDialog(s, payload, false)));
+            return;
+        }
+        presentHotspotQrDialog(s, payload, true);
+    }
+
+    private void presentHotspotQrDialog(Hotspot.Snapshot s, String payload, boolean verified) {
         LinearLayout box = k.column();
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(k.d(20), k.d(16), k.d(20), k.d(8));
+
+        if (!verified) {
+            TextView warn = k.label(L.t("Not confirmed by the car yet"), 12.5f, Kit.AMBER, Kit.BOLD);
+            warn.setPadding(0, 0, 0, k.d(10));
+            box.addView(warn);
+        }
 
         FrameLayout frame = new FrameLayout(c);
         frame.setPadding(k.d(10), k.d(10), k.d(10), k.d(10));
@@ -409,7 +459,7 @@ final class TweaksPage {
         }
 
         Ui.show(new android.app.AlertDialog.Builder(c)
-                .setTitle(L.t("Scan to connect"))
+                .setTitle(verified ? L.t("Scan to connect") : L.t("Saved QR (unverified)"))
                 .setView(box)
                 .setNeutralButton(L.t("Edit"), (d, w) -> showHotspotEditDialog())
                 .setPositiveButton(L.t("OK"), null));
@@ -470,6 +520,7 @@ final class TweaksPage {
             if (err != null) {
                 String msg = "empty_ssid".equals(err) ? L.t("Enter a hotspot name")
                         : "ssid_too_long".equals(err) ? L.t("Hotspot name must be 32 bytes or less")
+                        : "invalid_chars".equals(err) ? L.t("Unsupported control characters")
                         : L.t("Password must be 8-63 characters");
                 android.widget.Toast.makeText(c, msg, android.widget.Toast.LENGTH_SHORT).show();
                 return;
@@ -480,13 +531,21 @@ final class TweaksPage {
                         .setMessage(L.t("Anyone nearby can connect and use the car's SIM data without a password."))
                         .setNegativeButton(L.t("Cancel"), null)
                         .setPositiveButton(L.t("Use open network"), (cd, cw) -> {
-                            Hotspot.saveCredentials(c, ssid, "", true);
+                            String saveErr = Hotspot.saveCredentials(c, ssid, "", true);
+                            if ("busy".equals(saveErr)) {
+                                android.widget.Toast.makeText(c, L.t("Saving..."), android.widget.Toast.LENGTH_SHORT).show();
+                                return;
+                            }
                             dialog.dismiss();
                             refresh();
                         }));
                 return;
             }
-            Hotspot.saveCredentials(c, ssid, pass, false);
+            String saveErr = Hotspot.saveCredentials(c, ssid, pass, false);
+            if ("busy".equals(saveErr)) {
+                android.widget.Toast.makeText(c, L.t("Saving..."), android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
             dialog.dismiss();
             refresh();
         });
@@ -1005,10 +1064,15 @@ final class TweaksPage {
             String label = s.ssid.isEmpty() ? L.t("On") : L.t("On") + " · " + s.ssid;
             hotspotState.setText(label);
             hotspotState.setTextColor(Kit.ACCENT);
+        } else if (s.apState < 0) {
+            hotspotState.setText(L.t("Unknown"));
+            hotspotState.setTextColor(Kit.MUTED);
         } else {
             hotspotState.setText(L.t("Off"));
             hotspotState.setTextColor(Kit.MUTED);
         }
+
+        hotspotSysRow.setVisible(Hotspot.ACTION.state == Tweaks.Action.FAILED);
 
         boolean needsOverlay = Prefs.hotspotFloating(c) && !Hotspot.canDrawOverlay(c);
         hotspotAllowRow.setVisible(needsOverlay);
@@ -1023,7 +1087,7 @@ final class TweaksPage {
             String ipStr = s.ip.isEmpty() ? "--" : s.ip;
             hotspotIpValue.setText(s.iface.isEmpty() ? ipStr : ipStr + " (" + s.iface + ")");
             if (s.clients > 0) {
-                hotspotClientsValue.setText(L.f("%d connected", s.clients));
+                hotspotClientsValue.setText(L.f("~%d connected", s.clients));
                 hotspotClientsValue.setVisibility(View.VISIBLE);
             } else {
                 hotspotClientsValue.setVisibility(View.GONE);
@@ -1044,10 +1108,13 @@ final class TweaksPage {
             hotspotInfoDesc.setText(Hotspot.CONFIG_ACTION.detail);
             hotspotInfoDesc.setTextColor(Kit.AMBER);
         } else if (!s.ssid.isEmpty()) {
-            // Do not expose plaintext passphrase on the primary card
+            // Do not expose plaintext passphrase on the primary card; mark unconfirmed local drafts explicitly
             String info = s.open ? s.ssid + " · " + L.t("Open network")
                     : s.password.isEmpty() ? s.ssid + " · " + L.t("Password not set")
                     : s.ssid + " · WPA";
+            if (!s.credentialsConfirmed && (s.open || !s.password.isEmpty())) {
+                info += " · " + L.t("Saved locally");
+            }
             hotspotInfoDesc.setText(info);
             hotspotInfoDesc.setTextColor(Kit.MUTED);
         } else {
