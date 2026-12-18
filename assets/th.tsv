@@ -653,3 +653,9 @@ Unsupported control characters	มีอักขระควบคุมที�
 Saved locally	บันทึกในแอป
 Wi-Fi info not confirmed by the car yet. Open Tweaks to verify.	ระบบรถยังไม่ยืนยันข้อมูล Wi-Fi เปิดหน้าเครื่องมือเพิ่มเติมเพื่อตรวจสอบหรือแก้ไข
 Car locks hotspot name/password. Change it in System Settings.	ระบบรถล็อกชื่อ/รหัสผ่านฮอตสปอตไว้ กรุณาเปลี่ยนในตั้งค่าระบบของรถ
+Internet proxy relay	พร็อกซีแชร์อินเทอร์เน็ต
+Turn on if phones connect to car Wi-Fi with no internet.	เปิดใช้หากมือถือเชื่อม Wi-Fi รถแล้วไม่มีอินเทอร์เน็ต
+Proxy %s · iPhone: Wi-Fi > (i) > Configure Proxy > Manual	พร็อกซี %s · iPhone: Wi-Fi > (i) > กำหนดค่าพร็อกซี > กำหนดเอง
+Proxy %s · waiting for cellular...	พร็อกซี %s · กำลังรอสัญญาณมือถือ...
+Starting proxy relay...	กำลังเริ่มพร็อกซี...
+Will start with hotspot (port 8121).	จะเริ่มพร้อมฮอตสปอต (พอร์ต 8121)

@@ -18,6 +18,7 @@ public final class HotspotTest {
         testByteAndRateFormatting();
         testSessionCounterAndMixedEstimate();
         testStateGuardUnknownAndTransitions();
+        testRelayLogic();
         System.out.println("HotspotTest passed");
     }
 
@@ -413,6 +414,81 @@ public final class HotspotTest {
         // Confirmed DISABLED resets session
         check(g.apply(11), "confirmed DISABLED resets session");
         check(!g.isEnabled() && g.effectiveApState() == 11, "DISABLED state confirmed");
+    }
+
+    private static void testRelayLogic() {
+        try {
+            // Client subnet restriction (exact /24 + IPv4-mapped IPv6)
+            check(RelayLogic.isAllowedClient(java.net.InetAddress.getByName("192.168.43.12"), "192.168.43.1"),
+                    "AP subnet IPv4 client allowed");
+            check(RelayLogic.isAllowedClient(java.net.InetAddress.getByAddress(
+                    new byte[]{0,0,0,0,0,0,0,0,0,0,(byte)0xFF,(byte)0xFF,(byte)192,(byte)168,43,25}), "192.168.43.1"),
+                    "IPv4-mapped IPv6 AP subnet client allowed");
+            check(!RelayLogic.isAllowedClient(java.net.InetAddress.getByName("192.168.1.10"), "192.168.43.1"),
+                    "other LAN subnet rejected");
+            check(!RelayLogic.isAllowedClient(java.net.InetAddress.getByName("127.0.0.1"), "192.168.43.1"),
+                    "loopback client rejected on AP listener");
+
+            // Destination egress policy
+            check(RelayLogic.isAllowedDestination("example.com", java.net.InetAddress.getByName("93.184.216.34")),
+                    "public IPv4 allowed");
+            check(RelayLogic.isAllowedDestination("example.com", java.net.InetAddress.getByName("64:ff9b::5db8:d822")),
+                    "NAT64 IPv6 allowed");
+            check(!RelayLogic.isAllowedDestination("localhost", java.net.InetAddress.getByName("93.184.216.34")),
+                    "localhost hostname rejected");
+            check(!RelayLogic.isAllowedDestination("x.test", java.net.InetAddress.getByName("127.0.0.1")),
+                    "loopback destination rejected");
+            check(!RelayLogic.isAllowedDestination("x.test", java.net.InetAddress.getByName("192.168.43.1")),
+                    "private AP IP destination rejected");
+            check(!RelayLogic.isAllowedDestination("x.test", java.net.InetAddress.getByName("10.0.0.1")),
+                    "RFC1918 10/8 destination rejected");
+            check(!RelayLogic.isAllowedDestination("x.test", java.net.InetAddress.getByName("169.254.169.254")),
+                    "link-local destination rejected");
+            check(!RelayLogic.isAllowedDestination("x.test", java.net.InetAddress.getByName("0.0.0.0")),
+                    "unspecified destination rejected");
+
+            // CONNECT authority parsing
+            RelayLogic.Target t1 = RelayLogic.parseConnectTarget("captive.apple.com:443");
+            check(t1 != null && "captive.apple.com".equals(t1.host) && t1.port == 443, "standard CONNECT target");
+            RelayLogic.Target t2 = RelayLogic.parseConnectTarget("[64:ff9b::1]:443");
+            check(t2 != null && "64:ff9b::1".equals(t2.host) && t2.port == 443, "IPv6 CONNECT target");
+            check(RelayLogic.parseConnectTarget("bad:0") == null, "port 0 rejected");
+            check(RelayLogic.parseConnectTarget("bad:99999") == null, "port >65535 rejected");
+            check(RelayLogic.parseConnectTarget("::1:443") == null, "unbracketed IPv6 rejected");
+
+            // Plain HTTP request rewriting and proxy header stripping
+            String raw = "GET http://captive.apple.com/hotspot-detect.html?a=1 HTTP/1.1\r\n"
+                    + "Host: captive.apple.com\r\n"
+                    + "Proxy-Authorization: Bearer secret-token\r\n"
+                    + "Proxy-Connection: keep-alive\r\n"
+                    + "Authorization: Basic origin-ok\r\n\r\n";
+            String rewritten = RelayLogic.buildOriginHttpRequest(raw,
+                    RelayLogic.originTarget(new java.net.URI("http://captive.apple.com/hotspot-detect.html?a=1")));
+            check(rewritten != null, "valid plain HTTP request rewritten");
+            check(rewritten.startsWith("GET /hotspot-detect.html?a=1 HTTP/1.1\r\n"), "rewritten to origin-form");
+            check(!rewritten.contains("Proxy-Authorization") && !rewritten.contains("secret-token"),
+                    "Proxy-Authorization stripped");
+            check(!rewritten.contains("Proxy-Connection"), "Proxy-Connection stripped");
+            check(rewritten.contains("Authorization: Basic origin-ok\r\n"), "origin Authorization preserved");
+            check(RelayLogic.buildOriginHttpRequest(
+                    "GET http://a.test/ HTTP/1.1\r\nHost: a.test\r\n folded: bad\r\n\r\n", "/") == null,
+                    "folded header rejected");
+            check(RelayLogic.buildOriginHttpRequest(
+                    "GET http://a.test/ HTTP/1.1\r\nBad Header: x\r\n\r\n", "/") == null,
+                    "invalid header name rejected");
+
+            // Lock-free admission gate
+            RelayLogic.AdmissionGate gate = new RelayLogic.AdmissionGate(2);
+            check(gate.tryAcquire() && gate.tryAcquire() && !gate.tryAcquire(), "admission gate enforces cap");
+            gate.release();
+            check(gate.tryAcquire(), "admission gate releases slot");
+            gate.release();
+            gate.release();
+            gate.release();
+            eq(0, gate.current(), "admission gate never goes negative");
+        } catch (Exception e) {
+            throw new AssertionError("RelayLogic test threw: " + e.getMessage(), e);
+        }
     }
 
     private static String repeat(char ch, int n) {

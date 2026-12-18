@@ -45,6 +45,8 @@ final class TweaksPage {
     private TextView hotspotDataValue;
     private TextView hotspotRateValue;
     private TextView hotspotBreakValue;
+    private Kit.SwitchView hotspotRelaySwitch;
+    private Kit.Row hotspotRelayRow;
     private Kit.SwitchView hotspotFloatSwitch;
     private TextView hotspotInfoDesc;
     private TextView roamState;
@@ -322,6 +324,21 @@ final class TweaksPage {
 
         hotspotLiveBox.addView(metrics, new LinearLayout.LayoutParams(-1, -2));
         card.addView(hotspotLiveBox, new LinearLayout.LayoutParams(-1, -2));
+
+        // Cellular-bound proxy relay switch (fixes BYD DiLink 3.0 hotspots with no NAT internet route)
+        hotspotRelaySwitch = new Kit.SwitchView(c);
+        hotspotRelayRow = k.switchRow(L.t("Internet proxy relay"),
+                L.t("Turn on if phones connect to car Wi-Fi with no internet."), hotspotRelaySwitch, true);
+        hotspotRelayRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = !Prefs.hotspotRelay(c);
+                Prefs.setHotspotRelay(c, on);
+                if (!on) CellularRelay.stop();
+                refresh();
+            }
+        });
+        hotspotRelayRow.divider();
+        card.addView(hotspotRelayRow.view, new LinearLayout.LayoutParams(-1, -2));
 
         // Floating button switch
         hotspotFloatSwitch = new Kit.SwitchView(c);
@@ -1099,6 +1116,20 @@ final class TweaksPage {
                     + "   ↑ " + HotspotStats.formatBytes(s.rxBytes);
             if (s.mobileFallback) breakdown += "  ·  " + L.t("Est. mobile");
             hotspotBreakValue.setText(breakdown);
+        }
+
+        boolean relayOn = Prefs.hotspotRelay(c);
+        hotspotRelaySwitch.setOn(relayOn);
+        if (!relayOn) {
+            hotspotRelayRow.setDesc(L.t("Turn on if phones connect to car Wi-Fi with no internet."));
+        } else if (s.relayActive && s.relayHasCellular) {
+            hotspotRelayRow.setDesc(L.f("Proxy %s · iPhone: Wi-Fi > (i) > Configure Proxy > Manual", s.relayEndpoint));
+        } else if (s.relayActive) {
+            hotspotRelayRow.setDesc(L.f("Proxy %s · waiting for cellular...", s.relayEndpoint));
+        } else if (s.enabled) {
+            hotspotRelayRow.setDesc(L.t("Starting proxy relay..."));
+        } else {
+            hotspotRelayRow.setDesc(L.t("Will start with hotspot (port 8121)."));
         }
 
         hotspotFloatSwitch.setOn(Prefs.hotspotFloating(c));

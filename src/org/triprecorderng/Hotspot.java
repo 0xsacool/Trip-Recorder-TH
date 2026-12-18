@@ -50,11 +50,14 @@ final class Hotspot {
         final int clients;
         final long startedAtMs;
         final boolean mobileFallback;
+        final boolean relayActive;
+        final boolean relayHasCellular;
+        final String relayEndpoint;
 
         Snapshot(boolean enabled, int apState, String iface, String ip, String ssid, String password,
                  boolean open, boolean ssidConfirmed, boolean credentialsConfirmed, long totalBytes,
                  long txBytes, long rxBytes, long rateBytesPerSec, int clients, long startedAtMs,
-                 boolean mobileFallback) {
+                 boolean mobileFallback, boolean relayActive, boolean relayHasCellular, String relayEndpoint) {
             this.enabled = enabled;
             this.apState = apState;
             this.iface = iface;
@@ -71,10 +74,14 @@ final class Hotspot {
             this.clients = clients;
             this.startedAtMs = startedAtMs;
             this.mobileFallback = mobileFallback;
+            this.relayActive = relayActive;
+            this.relayHasCellular = relayHasCellular;
+            this.relayEndpoint = relayEndpoint;
         }
     }
 
-    static final Snapshot EMPTY = new Snapshot(false, -1, "", "", "", "", false, false, false, 0, 0, 0, 0, 0, 0, false);
+    static final Snapshot EMPTY = new Snapshot(false, -1, "", "", "", "", false, false, false,
+            0, 0, 0, 0, 0, 0, false, false, false, "");
 
     static final Tweaks.Action ACTION = new Tweaks.Action();
     static final Tweaks.Action PERM_ACTION = new Tweaks.Action();
@@ -173,6 +180,7 @@ final class Hotspot {
         watcherRunning = false;
         reverseGear = false;
         workQueue.clear();
+        CellularRelay.stop();
         unregisterScreenReceiver();
         if (watcher != null) {
             watcher.interrupt();
@@ -230,10 +238,12 @@ final class Hotspot {
     static void resetUsage() {
         synchronized (STATE_LOCK) {
             counter.reset();
+            CellularRelay.resetCounters();
             sessionStartedAtMs = current.enabled ? SystemClock.elapsedRealtime() : 0;
             Snapshot s = current;
             current = new Snapshot(s.enabled, s.apState, s.iface, s.ip, s.ssid, s.password, s.open,
-                    s.ssidConfirmed, s.credentialsConfirmed, 0, 0, 0, 0, s.clients, sessionStartedAtMs, false);
+                    s.ssidConfirmed, s.credentialsConfirmed, 0, 0, 0, 0, s.clients, sessionStartedAtMs,
+                    false, s.relayActive, s.relayHasCellular, s.relayEndpoint);
         }
         syncOverlay();
     }
@@ -396,7 +406,8 @@ final class Hotspot {
                 if (matchesDetected) {
                     current = new Snapshot(s.enabled, s.apState, s.iface, s.ip, cleanSsid, cleanPass, open,
                             false, false, s.totalBytes, s.txBytes, s.rxBytes, s.rateBytesPerSec,
-                            s.clients, s.startedAtMs, s.mobileFallback);
+                            s.clients, s.startedAtMs, s.mobileFallback,
+                            s.relayActive, s.relayHasCellular, s.relayEndpoint);
                 }
                 CONFIG_ACTION.state = Tweaks.Action.IDLE;
                 CONFIG_ACTION.detail = "";
@@ -648,15 +659,24 @@ final class Hotspot {
 
             if (shouldReset) {
                 counter.reset();
+                CellularRelay.resetCounters();
                 sessionStartedAtMs = enabled ? monoNow : 0;
             }
-            if (apConfirmedOn && enabled && rawTx >= 0 && rawRx >= 0) {
+            boolean relayActive = CellularRelay.isBound();
+            boolean relayCell = relayActive && CellularRelay.hasCellular();
+            String relayEp = relayActive ? CellularRelay.endpoint() : "";
+            long[] rBytes = relayActive ? CellularRelay.relayedBytes() : new long[]{0, 0};
+            boolean useRelayBytes = relayActive && (rBytes[0] > 0 || rBytes[1] > 0);
+            if (useRelayBytes) {
+                // rBytes[0] = toClient (download -> tx), rBytes[1] = fromClient (upload -> rx)
+                counter.sample("relay:" + relayEp, rBytes[0], rBytes[1], monoNow);
+            } else if (apConfirmedOn && enabled && rawTx >= 0 && rawRx >= 0) {
                 String source = mobileFallback ? "mobile" : ("if:" + iface);
                 counter.sample(source, rawTx, rawRx, monoNow);
             }
 
             long[] stats = counter.snapshot(monoNow);
-            boolean mixedEstimate = enabled && (mobileFallback || counter.isMixedEstimate());
+            boolean mixedEstimate = enabled && !useRelayBytes && (mobileFallback || counter.isMixedEstimate());
 
             // Resolve credentials atomically: never attach a stored password from a different SSID
             String prefSsid = Prefs.hotspotSsid(ctx);
@@ -701,8 +721,13 @@ final class Hotspot {
             current = new Snapshot(enabled, effectiveState, shownIface, shownIp,
                     finalSsid, finalPass, finalOpen, ssidConfirmed, confirmed,
                     stats[0], stats[1], stats[2], stats[3],
-                    shownClients, sessionStartedAtMs, mixedEstimate);
+                    shownClients, sessionStartedAtMs, mixedEstimate,
+                    relayActive, relayCell, relayEp);
         }
+        // Sync relay socket & cellular NetworkCallback outside STATE_LOCK to avoid lock nesting
+        Snapshot snap = current;
+        boolean wantRelay = apConfirmedOn && snap.enabled && Prefs.hotspotRelay(ctx);
+        CellularRelay.sync(ctx, wantRelay, apConfirmedOn ? ip : "");
         syncOverlay();
     }
 

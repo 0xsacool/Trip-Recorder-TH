@@ -503,6 +503,15 @@ final class Prefs {
                 .putBoolean("hotspot_open", open).apply();
     }
 
+    /** Whether the cellular-bound proxy relay is enabled while the hotspot is active (BYD DiLink 3.0 fix). */
+    static boolean hotspotRelay(Context c) {
+        return sp(c).getBoolean("hotspot_relay", false);
+    }
+
+    static void setHotspotRelay(Context c, boolean on) {
+        sp(c).edit().putBoolean("hotspot_relay", on).apply();
+    }
+
     /** Whether the draggable floating hotspot button is shown while the hotspot is active. Off by default (opt-in). */
     static boolean hotspotFloating(Context c) {
         return sp(c).getBoolean("hotspot_floating", false);
