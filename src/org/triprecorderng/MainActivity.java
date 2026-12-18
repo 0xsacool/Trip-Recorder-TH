@@ -96,6 +96,7 @@ public class MainActivity extends Activity {
 
     // live widgets of the currently shown page
     private Runnable pageRefresh;
+    private TweaksPage.Host.BackHandler pageBack;
     private boolean resumed;
     private boolean appearanceLight,appearanceRecreating;
     private int statsMetric = Stats.MILEAGE;
@@ -115,9 +116,9 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         Diag.init(this);
         buildShell();
-        if(b==null){handleExtras(getIntent());requestPerms(false);}
+        if(b==null){handleExtras(getIntent(),false);requestPerms(false);}
         startRecorder();
-        int restored=b==null?TAB_THIS:b.getInt("appearance_tab",TAB_THIS);
+        int restored=b==null?tab:b.getInt("appearance_tab",TAB_THIS);
         select(Math.max(TAB_THIS,Math.min(TAB_TWEAKS,restored)));
         if(b!=null){
             String page=b.getString("appearance_overlay");
@@ -136,6 +137,7 @@ public class MainActivity extends Activity {
         if(!force&&"detail".equals(overlay))return;
         if(!appearanceRecreating&&(force||Prefs.lightAppearance(this)!=appearanceLight)){
             appearanceRecreating=true;
+            Hotspot.syncOverlay();
             recreate();
         }
     }
@@ -149,7 +151,7 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleExtras(intent);
+        handleExtras(intent, true);
     }
 
     /**
@@ -157,12 +159,21 @@ public class MainActivity extends Activity {
      * "--es blind_test left|right --ei blind_secs 20" shows the blind-spot window as if that signal were on, and
      * "--ed blind_speed 30" makes its speed range judge as if the car went that fast, for as long.
      */
-    private void handleExtras(final Intent i) {
+    private void handleExtras(final Intent i, boolean live) {
         if (i == null) return;
+        String openTab = i.getStringExtra("open_tab");
+        if ("tweaks".equals(openTab)) {
+            overlay = null;
+            tab = TAB_TWEAKS;
+            if (live) select(TAB_TWEAKS);
+        }
         String blind = i.getStringExtra("blind_test");
         if (blind != null) BlindSpot.test("left".equals(blind) ? SideCamera.LEFT : SideCamera.RIGHT, i.getIntExtra("blind_secs", 20));
         double blindSpeed = i.getDoubleExtra("blind_speed", Double.NaN);
         if (!Double.isNaN(blindSpeed)) BlindSpot.testSpeed(blindSpeed, i.getIntExtra("blind_secs", 20));
+        if (i.hasExtra("hotspot_test")) {
+            Hotspot.test(this, i.getBooleanExtra("hotspot_test", false), i.getIntExtra("hotspot_secs", 60));
+        }
         final boolean add = i.getBooleanExtra("demo_trips", false);
         final boolean clear = i.getBooleanExtra("clear_demo", false);
         if (!add && !clear) return;
@@ -363,7 +374,12 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         settleNavigation();
-        if (overlay != null) closeOverlay(); else super.onBackPressed();
+        if (overlay != null) {
+            closeOverlay();
+            return;
+        }
+        if (pageBack != null && pageBack.onBack()) return;
+        super.onBackPressed();
     }
 
     private void loadTrips(final Runnable then) {
@@ -746,6 +762,7 @@ public class MainActivity extends Activity {
         if (page == null) page = pages[tab] = new NavigationPage(this);
         if (page.dirty) {
             pageRefresh = null;
+            pageBack = null;
             View body;
             switch (tab) {
                 case TAB_THIS: body = thisTripPage(); break;
@@ -758,9 +775,11 @@ public class MainActivity extends Activity {
             page.removeAllViews();
             page.addView(body);
             page.refresh = pageRefresh;
+            page.back = pageBack;
             page.dirty = false;
         } else {
             pageRefresh = page.refresh;
+            pageBack = page.back;
             if (pageRefresh != null) pageRefresh.run();
         }
         return page;
@@ -852,6 +871,7 @@ private void leaveTabs() {
         if ("settings".equals(which) && !"settings".equals(overlay)) SettingsPage.resetScroll();
         overlay = which;
         pageRefresh = null;
+        pageBack = null;
         setChrome(true);
         if ("settings".equals(which)) {
             titleView.setText(L.t("Setting"));
@@ -991,6 +1011,10 @@ private void leaveTabs() {
 
             @Override public void refresher(Runnable r) {
                 pageRefresh = r;
+            }
+
+            @Override public void backHandler(BackHandler h) {
+                pageBack = h;
             }
         });
     }

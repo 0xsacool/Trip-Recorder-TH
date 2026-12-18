@@ -21,6 +21,13 @@ final class TweaksPage {
 
         /** Sets the code that is run about once a second while the page is shown. */
         void refresher(Runnable r);
+
+        /** Registers an optional Back handler that returns true when it consumes the press. */
+        void backHandler(BackHandler h);
+
+        interface BackHandler {
+            boolean onBack();
+        }
     }
 
     private final Context c;
@@ -28,6 +35,17 @@ final class TweaksPage {
     private final Kit k;
 
     // what refresh() keeps up to date
+    private TextView hotspotState;
+    private Kit.SwitchView hotspotSwitch;
+    private Kit.Row hotspotAllowRow;
+    private LinearLayout hotspotLiveBox;
+    private TextView hotspotIpValue;
+    private TextView hotspotClientsValue;
+    private TextView hotspotDataValue;
+    private TextView hotspotRateValue;
+    private TextView hotspotBreakValue;
+    private Kit.SwitchView hotspotFloatSwitch;
+    private TextView hotspotInfoDesc;
     private TextView roamState;
     private Kit.SwitchView roamSwitch;
     private Kit.SwitchView keepRoamSwitch;
@@ -94,7 +112,8 @@ final class TweaksPage {
         ScrollView sv = new ScrollView(c);
         sv.setVerticalScrollBarEnabled(false);
         LinearLayout left = k.column();
-        left.addView(chargingDiagnosticsCard());
+        left.addView(hotspotCard());
+        left.addView(chargingDiagnosticsCard(), k.gap(-1, -2, 0, 8));
         left.addView(roamingCard(), k.gap(-1, -2, 0, 8));
         left.addView(cloudCard(), k.gap(-1, -2, 0, 8));
         left.addView(avasCard(), k.gap(-1, -2, 0, 8));
@@ -113,9 +132,20 @@ final class TweaksPage {
 
         host.refresher(new Runnable() {
             @Override public void run() {
+                Hotspot.notePageVisible(c);
                 refresh();
             }
         });
+        host.backHandler(new Host.BackHandler() {
+            @Override public boolean onBack() {
+                if (sheet != null && sheet.getVisibility() == View.VISIBLE) {
+                    sheet.setVisibility(View.GONE);
+                    return true;
+                }
+                return false;
+            }
+        });
+        Hotspot.notePageVisible(c);
         refresh();
         return root;
     }
@@ -183,6 +213,256 @@ final class TweaksPage {
     }
 
     // ---- cards ---------------------------------------------------------------------------------------
+    private View hotspotCard() {
+        LinearLayout card = k.card();
+
+        LinearLayout big = k.row();
+        big.setPadding(k.d(16), k.d(10), k.d(16), k.d(10));
+        LinearLayout text = k.column();
+        text.addView(k.label(L.t("Wi-Fi Hotspot"), 17, Kit.TEXT, Kit.BOLD));
+        TextView desc = k.label(L.t("Share the car's SIM internet as a Wi-Fi hotspot with a floating button."),
+                12.5f, Kit.MUTED, Kit.MEDIUM);
+        desc.setPadding(0, k.d(3), 0, 0);
+        text.addView(desc);
+        hotspotState = k.label("", 13, Kit.MUTED, Kit.BOLD);
+        hotspotState.setPadding(0, k.d(3), 0, 0);
+        text.addView(hotspotState);
+        big.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
+        hotspotSwitch = new Kit.SwitchView(c);
+        big.addView(hotspotSwitch, new LinearLayout.LayoutParams(k.d(60), k.d(34)));
+        big.setMinimumHeight(k.d(60));
+        big.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = !shownHotspotOn();
+                Hotspot.setEnabled(c, on);
+                refresh();
+            }
+        });
+        card.addView(big, new LinearLayout.LayoutParams(-1, -2));
+
+        // Overlay & write-settings permission row (shown when overlay permission is missing)
+        hotspotAllowRow = k.buttonRow(L.t("Needs overlay permission"),
+                L.t("Allow drawing over other apps so the floating hotspot button can appear."),
+                L.t("Allow"), true);
+        hotspotAllowRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (Prefs.linkEnabled(c)) {
+                    Hotspot.allowPermissions(c);
+                } else {
+                    openOverlayPermissionSetting();
+                }
+                refresh();
+            }
+        });
+        hotspotAllowRow.divider();
+        card.addView(hotspotAllowRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        // Live IP & shared data box (visible while hotspot is active)
+        hotspotLiveBox = k.column();
+        hotspotLiveBox.addView(k.line(16));
+        LinearLayout metrics = k.column();
+        metrics.setPadding(k.d(16), k.d(10), k.d(16), k.d(10));
+
+        LinearLayout ipRow = k.row();
+        LinearLayout ipCol = k.column();
+        ipCol.addView(k.label(L.t("IP address"), 12, Kit.MUTED, Kit.MEDIUM));
+        hotspotIpValue = k.label("--", 15, Kit.TEXT, Kit.BOLD);
+        hotspotIpValue.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        hotspotIpValue.setTextDirection(View.TEXT_DIRECTION_LTR);
+        hotspotIpValue.setPadding(0, k.d(2), 0, 0);
+        ipCol.addView(hotspotIpValue);
+        ipRow.addView(ipCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        hotspotClientsValue = k.label("", 12, Kit.ACCENT, Kit.BOLD);
+        hotspotClientsValue.setPadding(k.d(10), k.d(4), k.d(10), k.d(4));
+        hotspotClientsValue.setBackground(Ui.round(Kit.ACCENT_SOFT, 10 * k.scale, c));
+        ipRow.addView(hotspotClientsValue);
+        metrics.addView(ipRow, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout dataRow = k.row();
+        dataRow.setPadding(0, k.d(10), 0, 0);
+        LinearLayout dataCol = k.column();
+        LinearLayout dataHead = k.row();
+        dataHead.addView(k.label(L.t("Shared data"), 12, Kit.MUTED, Kit.MEDIUM));
+        hotspotRateValue = k.label("", 12, Kit.ACCENT, Kit.BOLD);
+        hotspotRateValue.setPadding(k.d(8), 0, 0, 0);
+        dataHead.addView(hotspotRateValue);
+        dataCol.addView(dataHead);
+        hotspotDataValue = k.label("0 B", 17, Kit.TEXT, Kit.BOLD);
+        hotspotDataValue.setPadding(0, k.d(2), 0, 0);
+        dataCol.addView(hotspotDataValue);
+        hotspotBreakValue = k.label("", 12, Kit.MUTED, Kit.MEDIUM);
+        hotspotBreakValue.setPadding(0, k.d(2), 0, 0);
+        dataCol.addView(hotspotBreakValue);
+        dataRow.addView(dataCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView resetBtn = k.pill(L.t("Reset"), false);
+        resetBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Hotspot.resetUsage();
+                refresh();
+            }
+        });
+        dataRow.addView(resetBtn, new LinearLayout.LayoutParams(-2, k.d(36)));
+        metrics.addView(dataRow, new LinearLayout.LayoutParams(-1, -2));
+
+        hotspotLiveBox.addView(metrics, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(hotspotLiveBox, new LinearLayout.LayoutParams(-1, -2));
+
+        // Floating button switch
+        hotspotFloatSwitch = new Kit.SwitchView(c);
+        Kit.Row floatRow = k.switchRow(L.t("Floating button"),
+                L.t("Shows a draggable floating button while hotspot is on."), hotspotFloatSwitch, true);
+        floatRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = !Prefs.hotspotFloating(c);
+                Prefs.setHotspotFloating(c, on);
+                Hotspot.syncOverlay();
+                refresh();
+            }
+        });
+        floatRow.divider();
+        card.addView(floatRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        // QR Code & Wi-Fi Info row
+        card.addView(k.line(16));
+        LinearLayout qrRow = k.row();
+        qrRow.setPadding(k.d(30), k.d(10), k.d(16), k.d(10));
+        LinearLayout qrText = k.column();
+        qrText.addView(k.label(L.t("QR & Wi-Fi info"), 15, Kit.TEXT, Kit.BOLD));
+        hotspotInfoDesc = k.label("", 12.5f, Kit.MUTED, Kit.MEDIUM);
+        hotspotInfoDesc.setPadding(0, k.d(3), 0, 0);
+        qrText.addView(hotspotInfoDesc);
+        qrRow.addView(qrText, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView editBtn = k.pill(L.t("Edit"), false);
+        editBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showHotspotEditDialog();
+            }
+        });
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(-2, k.d(38));
+        elp.setMarginStart(k.d(10));
+        qrRow.addView(editBtn, elp);
+
+        TextView qrBtn = k.pill(L.t("QR Code"), true);
+        qrBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showHotspotQrDialog();
+            }
+        });
+        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(-2, k.d(38));
+        qlp.setMarginStart(k.d(8));
+        qrRow.addView(qrBtn, qlp);
+        card.addView(qrRow, new LinearLayout.LayoutParams(-1, -2));
+
+        return card;
+    }
+
+    private void openOverlayPermissionSetting() {
+        try {
+            android.content.Intent i = new android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:" + c.getPackageName()));
+            c.startActivity(i);
+        } catch (Throwable ignored) {
+            host.openSetting();
+        }
+    }
+
+    private void showHotspotQrDialog() {
+        Hotspot.Snapshot s = Hotspot.snapshot();
+        if (s.ssid.isEmpty()) {
+            showHotspotEditDialog();
+            return;
+        }
+        LinearLayout box = k.column();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(k.d(20), k.d(16), k.d(20), k.d(8));
+
+        FrameLayout frame = new FrameLayout(c);
+        frame.setPadding(k.d(10), k.d(10), k.d(10), k.d(10));
+        frame.setBackground(Ui.round(0xFFFFFFFF, 14, c));
+        HotspotOverlay.QrView qv = new HotspotOverlay.QrView(c);
+        qv.setPayload(QrCode.wifiPayload(s.ssid, s.password, s.open));
+        int px = k.d(230);
+        frame.addView(qv, new FrameLayout.LayoutParams(px, px));
+        box.addView(frame, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView ssidView = k.label(s.ssid, 17, Kit.TEXT, Kit.BOLD);
+        ssidView.setPadding(0, k.d(12), 0, 0);
+        box.addView(ssidView);
+
+        String passLine = s.open ? L.t("Open network")
+                : s.password.isEmpty() ? L.t("Password not set") : s.password;
+        TextView passView = k.label(passLine, 14, Kit.MUTED, Kit.MEDIUM);
+        passView.setTypeface(Typeface.MONOSPACE);
+        passView.setPadding(0, k.d(4), 0, 0);
+        box.addView(passView);
+
+        if (!s.ip.isEmpty()) {
+            TextView ipView = k.label(L.f("IP: %s", s.ip), 13, Kit.ACCENT, Kit.MEDIUM);
+            ipView.setTypeface(Typeface.MONOSPACE);
+            ipView.setPadding(0, k.d(6), 0, 0);
+            box.addView(ipView);
+        }
+
+        Ui.show(new android.app.AlertDialog.Builder(c)
+                .setTitle(L.t("Scan to connect"))
+                .setView(box)
+                .setNeutralButton(L.t("Edit"), (d, w) -> showHotspotEditDialog())
+                .setPositiveButton(L.t("OK"), null));
+    }
+
+    private void showHotspotEditDialog() {
+        Hotspot.Snapshot s = Hotspot.snapshot();
+        LinearLayout form = k.column();
+        form.setPadding(k.d(20), k.d(12), k.d(20), k.d(4));
+
+        form.addView(k.label(L.t("Hotspot name (SSID)"), 13, Kit.MUTED, Kit.BOLD));
+        final android.widget.EditText ssidInput = new android.widget.EditText(c);
+        ssidInput.setSingleLine(true);
+        ssidInput.setText(s.ssid);
+        form.addView(ssidInput, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView passLbl = k.label(L.t("Password (min 8 characters)"), 13, Kit.MUTED, Kit.BOLD);
+        passLbl.setPadding(0, k.d(10), 0, 0);
+        form.addView(passLbl);
+        final android.widget.EditText passInput = new android.widget.EditText(c);
+        passInput.setSingleLine(true);
+        passInput.setText(s.password);
+        form.addView(passInput, new LinearLayout.LayoutParams(-1, -2));
+
+        final android.widget.CheckBox openBox = new android.widget.CheckBox(c);
+        openBox.setText(L.t("Open network (no password)"));
+        openBox.setChecked(s.open);
+        openBox.setOnCheckedChangeListener((btn, checked) -> passInput.setEnabled(!checked));
+        passInput.setEnabled(!s.open);
+        form.addView(openBox, k.gap(-1, -2, 0, 8));
+
+        final android.app.AlertDialog dialog = Ui.show(new android.app.AlertDialog.Builder(c)
+                .setTitle(L.t("Hotspot Wi-Fi info"))
+                .setView(form)
+                .setNegativeButton(L.t("Cancel"), null)
+                .setPositiveButton(L.t("Save"), null));
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String ssid = ssidInput.getText().toString().trim();
+            String pass = passInput.getText().toString();
+            boolean open = openBox.isChecked();
+            if (ssid.isEmpty()) {
+                android.widget.Toast.makeText(c, L.t("Enter a hotspot name"), android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!open && !pass.isEmpty() && pass.length() < 8) {
+                android.widget.Toast.makeText(c, L.t("Password must be at least 8 characters"), android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Hotspot.saveCredentials(c, ssid, pass, open);
+            dialog.dismiss();
+            refresh();
+        });
+    }
+
     private View roamingCard() {
         LinearLayout card = k.card();
 
@@ -585,6 +865,10 @@ final class TweaksPage {
         addExplain(explain, L.t("How changes are made"),
                 L.t("Changes go through the car's network debugging, so the Vehicle data link must be turned on "
                         + "in Setting."));
+        addExplain(explain, L.t("Wi-Fi Hotspot"),
+                L.t("Turns the car's Wi-Fi hotspot on or off to share the car's SIM internet. While on, a "
+                        + "draggable floating button stays on screen with live shared data usage, IP address "
+                        + "and a Wi-Fi QR code to scan and connect."));
         addExplain(explain, L.t("Keep data roaming on"),
                 L.t("Applied at start-up, whenever the data link helper starts, and again within a minute if the "
                         + "car switches it off."));
@@ -611,6 +895,8 @@ final class TweaksPage {
 
         LinearLayout cmds = k.column();
         cmds.addView(k.label(L.t("Commands"), 12.5f, Kit.MUTED, Kit.BOLD));
+        addCommand(cmds, L.t("Wi-Fi Hotspot"),
+                Hotspot.toolCommandText() + "\n" + Hotspot.permissionCommandText(c));
         addCommand(cmds, L.t("Data roaming"),
                 Tweaks.ROAMING_COMMAND + "\n" + Tweaks.ROAMING_OFF_COMMAND);
         addCommand(cmds, L.t("Connect to BYD cloud"), Tweaks.CLOUD_COMMAND);
@@ -664,7 +950,67 @@ final class TweaksPage {
                 ? Tweaks.roamingTarget : Tweaks.roamingState(c);
     }
 
+    /** The hotspot state to show: the target while toggling, else the live hotspot snapshot. */
+    private boolean shownHotspotOn() {
+        return Hotspot.ACTION.state == Tweaks.Action.BUSY && Hotspot.targetState >= 0
+                ? Hotspot.targetState == 1 : Hotspot.snapshot().enabled;
+    }
+
+    private void refreshHotspot() {
+        Hotspot.Snapshot s = Hotspot.snapshot();
+        boolean on = shownHotspotOn();
+        hotspotSwitch.setOn(on);
+        if (Hotspot.ACTION.state == Tweaks.Action.BUSY) {
+            hotspotState.setText(Hotspot.targetState == 1 ? L.t("Starting...") : L.t("Stopping..."));
+            hotspotState.setTextColor(Kit.AMBER);
+        } else if (Hotspot.ACTION.state == Tweaks.Action.FAILED) {
+            hotspotState.setText(Hotspot.ACTION.detail);
+            hotspotState.setTextColor(Kit.AMBER);
+        } else if (s.enabled) {
+            String label = s.ssid.isEmpty() ? L.t("On") : L.t("On") + " · " + s.ssid;
+            hotspotState.setText(label);
+            hotspotState.setTextColor(Kit.ACCENT);
+        } else {
+            hotspotState.setText(L.t("Off"));
+            hotspotState.setTextColor(Kit.MUTED);
+        }
+
+        boolean needsOverlay = Prefs.hotspotFloating(c) && !Hotspot.canDrawOverlay(c);
+        hotspotAllowRow.setVisible(needsOverlay);
+        TextView allowPill = (TextView) hotspotAllowRow.control;
+        allowPill.setText(Hotspot.PERM_ACTION.state == Tweaks.Action.BUSY ? L.t("Allowing...")
+                : Hotspot.PERM_ACTION.state == Tweaks.Action.OK ? L.t("Allowed") : L.t("Allow"));
+        hotspotAllowRow.setDesc(Hotspot.PERM_ACTION.state == Tweaks.Action.FAILED ? Hotspot.PERM_ACTION.detail
+                : L.t("Allow drawing over other apps so the floating hotspot button can appear."));
+
+        hotspotLiveBox.setVisibility(s.enabled ? View.VISIBLE : View.GONE);
+        if (s.enabled) {
+            String ipStr = s.ip.isEmpty() ? "--" : s.ip;
+            hotspotIpValue.setText(s.iface.isEmpty() ? ipStr : ipStr + " (" + s.iface + ")");
+            if (s.clients > 0) {
+                hotspotClientsValue.setText(L.f("%d connected", s.clients));
+                hotspotClientsValue.setVisibility(View.VISIBLE);
+            } else {
+                hotspotClientsValue.setVisibility(View.GONE);
+            }
+            hotspotDataValue.setText(HotspotStats.formatBytes(s.totalBytes));
+            hotspotRateValue.setText(HotspotStats.formatRate(s.rateBytesPerSec));
+            hotspotBreakValue.setText("↓ " + HotspotStats.formatBytes(s.txBytes)
+                    + "   ↑ " + HotspotStats.formatBytes(s.rxBytes));
+        }
+
+        hotspotFloatSwitch.setOn(Prefs.hotspotFloating(c));
+        if (!s.ssid.isEmpty()) {
+            String info = s.open ? s.ssid + " · " + L.t("Open network")
+                    : s.password.isEmpty() ? s.ssid : s.ssid + " · " + s.password;
+            hotspotInfoDesc.setText(info);
+        } else {
+            hotspotInfoDesc.setText(L.t("Tap Edit to set hotspot name and password for QR code."));
+        }
+    }
+
     private void refresh() {
+        refreshHotspot();
         int roam = shownRoaming();
         boolean on = roam == 1;
         roamSwitch.setOn(on);
