@@ -372,7 +372,8 @@ final class TweaksPage {
 
     private void showHotspotQrDialog() {
         Hotspot.Snapshot s = Hotspot.snapshot();
-        if (s.ssid.isEmpty()) {
+        String payload = QrCode.wifiPayload(s.ssid, s.password, s.open);
+        if (payload.isEmpty()) {
             showHotspotEditDialog();
             return;
         }
@@ -384,7 +385,7 @@ final class TweaksPage {
         frame.setPadding(k.d(10), k.d(10), k.d(10), k.d(10));
         frame.setBackground(Ui.round(0xFFFFFFFF, 14, c));
         HotspotOverlay.QrView qv = new HotspotOverlay.QrView(c);
-        qv.setPayload(QrCode.wifiPayload(s.ssid, s.password, s.open));
+        qv.setPayload(payload);
         int px = k.d(230);
         frame.addView(qv, new FrameLayout.LayoutParams(px, px));
         box.addView(frame, new LinearLayout.LayoutParams(-2, -2));
@@ -425,20 +426,36 @@ final class TweaksPage {
         ssidInput.setText(s.ssid);
         form.addView(ssidInput, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView passLbl = k.label(L.t("Password (min 8 characters)"), 13, Kit.MUTED, Kit.BOLD);
+        TextView passLbl = k.label(L.t("Password (8-63 characters)"), 13, Kit.MUTED, Kit.BOLD);
         passLbl.setPadding(0, k.d(10), 0, 0);
         form.addView(passLbl);
         final android.widget.EditText passInput = new android.widget.EditText(c);
         passInput.setSingleLine(true);
+        passInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passInput.setText(s.password);
         form.addView(passInput, new LinearLayout.LayoutParams(-1, -2));
+
+        final android.widget.CheckBox showPassBox = new android.widget.CheckBox(c);
+        showPassBox.setText(L.t("Show password"));
+        showPassBox.setOnCheckedChangeListener((btn, checked) -> {
+            int pos = passInput.getSelectionEnd();
+            passInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (checked
+                    ? android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    : android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            if (pos >= 0) passInput.setSelection(Math.min(pos, passInput.getText().length()));
+        });
+        form.addView(showPassBox, k.gap(-1, -2, 0, 4));
 
         final android.widget.CheckBox openBox = new android.widget.CheckBox(c);
         openBox.setText(L.t("Open network (no password)"));
         openBox.setChecked(s.open);
-        openBox.setOnCheckedChangeListener((btn, checked) -> passInput.setEnabled(!checked));
+        openBox.setOnCheckedChangeListener((btn, checked) -> {
+            passInput.setEnabled(!checked);
+            showPassBox.setEnabled(!checked);
+        });
         passInput.setEnabled(!s.open);
-        form.addView(openBox, k.gap(-1, -2, 0, 8));
+        showPassBox.setEnabled(!s.open);
+        form.addView(openBox, k.gap(-1, -2, 0, 4));
 
         final android.app.AlertDialog dialog = Ui.show(new android.app.AlertDialog.Builder(c)
                 .setTitle(L.t("Hotspot Wi-Fi info"))
@@ -446,18 +463,30 @@ final class TweaksPage {
                 .setNegativeButton(L.t("Cancel"), null)
                 .setPositiveButton(L.t("Save"), null));
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String ssid = ssidInput.getText().toString().trim();
-            String pass = passInput.getText().toString();
-            boolean open = openBox.isChecked();
-            if (ssid.isEmpty()) {
-                android.widget.Toast.makeText(c, L.t("Enter a hotspot name"), android.widget.Toast.LENGTH_SHORT).show();
+            final String ssid = ssidInput.getText().toString().trim();
+            final String pass = passInput.getText().toString();
+            final boolean open = openBox.isChecked();
+            String err = HotspotStats.validateCredentials(ssid, pass, open);
+            if (err != null) {
+                String msg = "empty_ssid".equals(err) ? L.t("Enter a hotspot name")
+                        : "ssid_too_long".equals(err) ? L.t("Hotspot name must be 32 bytes or less")
+                        : L.t("Password must be 8-63 characters");
+                android.widget.Toast.makeText(c, msg, android.widget.Toast.LENGTH_SHORT).show();
                 return;
             }
-            if (!open && !pass.isEmpty() && pass.length() < 8) {
-                android.widget.Toast.makeText(c, L.t("Password must be at least 8 characters"), android.widget.Toast.LENGTH_SHORT).show();
+            if (open) {
+                Ui.show(new android.app.AlertDialog.Builder(c)
+                        .setTitle(L.t("Open network warning"))
+                        .setMessage(L.t("Anyone nearby can connect and use the car's SIM data without a password."))
+                        .setNegativeButton(L.t("Cancel"), null)
+                        .setPositiveButton(L.t("Use open network"), (cd, cw) -> {
+                            Hotspot.saveCredentials(c, ssid, "", true);
+                            dialog.dismiss();
+                            refresh();
+                        }));
                 return;
             }
-            Hotspot.saveCredentials(c, ssid, pass, open);
+            Hotspot.saveCredentials(c, ssid, pass, false);
             dialog.dismiss();
             refresh();
         });
@@ -966,6 +995,12 @@ final class TweaksPage {
         } else if (Hotspot.ACTION.state == Tweaks.Action.FAILED) {
             hotspotState.setText(Hotspot.ACTION.detail);
             hotspotState.setTextColor(Kit.AMBER);
+        } else if (s.apState == HotspotTool.AP_STATE_ENABLING) {
+            hotspotState.setText(L.t("Starting..."));
+            hotspotState.setTextColor(Kit.AMBER);
+        } else if (s.apState == HotspotTool.AP_STATE_DISABLING) {
+            hotspotState.setText(L.t("Stopping..."));
+            hotspotState.setTextColor(Kit.AMBER);
         } else if (s.enabled) {
             String label = s.ssid.isEmpty() ? L.t("On") : L.t("On") + " · " + s.ssid;
             hotspotState.setText(label);
@@ -995,17 +1030,29 @@ final class TweaksPage {
             }
             hotspotDataValue.setText(HotspotStats.formatBytes(s.totalBytes));
             hotspotRateValue.setText(HotspotStats.formatRate(s.rateBytesPerSec));
-            hotspotBreakValue.setText("↓ " + HotspotStats.formatBytes(s.txBytes)
-                    + "   ↑ " + HotspotStats.formatBytes(s.rxBytes));
+            String breakdown = "↓ " + HotspotStats.formatBytes(s.txBytes)
+                    + "   ↑ " + HotspotStats.formatBytes(s.rxBytes);
+            if (s.mobileFallback) breakdown += "  ·  " + L.t("Est. mobile");
+            hotspotBreakValue.setText(breakdown);
         }
 
         hotspotFloatSwitch.setOn(Prefs.hotspotFloating(c));
-        if (!s.ssid.isEmpty()) {
+        if (Hotspot.CONFIG_ACTION.state == Tweaks.Action.BUSY) {
+            hotspotInfoDesc.setText(L.t("Saving..."));
+            hotspotInfoDesc.setTextColor(Kit.AMBER);
+        } else if (Hotspot.CONFIG_ACTION.state == Tweaks.Action.FAILED) {
+            hotspotInfoDesc.setText(Hotspot.CONFIG_ACTION.detail);
+            hotspotInfoDesc.setTextColor(Kit.AMBER);
+        } else if (!s.ssid.isEmpty()) {
+            // Do not expose plaintext passphrase on the primary card
             String info = s.open ? s.ssid + " · " + L.t("Open network")
-                    : s.password.isEmpty() ? s.ssid : s.ssid + " · " + s.password;
+                    : s.password.isEmpty() ? s.ssid + " · " + L.t("Password not set")
+                    : s.ssid + " · WPA";
             hotspotInfoDesc.setText(info);
+            hotspotInfoDesc.setTextColor(Kit.MUTED);
         } else {
             hotspotInfoDesc.setText(L.t("Tap Edit to set hotspot name and password for QR code."));
+            hotspotInfoDesc.setTextColor(Kit.MUTED);
         }
     }
 

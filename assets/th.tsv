@@ -624,11 +624,20 @@ Edit	แก้ไข
 IP: %s	IP: %s
 Scan to connect	สแกนเพื่อเชื่อมต่อ Wi-Fi
 Hotspot name (SSID)	ชื่อฮอตสปอต (SSID)
-Password (min 8 characters)	รหัสผ่าน (อย่างน้อย 8 ตัวอักษร)
+Password (8-63 characters)	รหัสผ่าน (8-63 ตัวอักษร)
+Show password	แสดงรหัสผ่าน
 Open network (no password)	เครือข่ายเปิด (ไม่ใช้รหัสผ่าน)
+Open network warning	คำเตือนเครือข่ายเปิด
+Anyone nearby can connect and use the car's SIM data without a password.	บุคคลใกล้เคียงจะสามารถเชื่อมต่อและใช้อินเทอร์เน็ตจาก SIM รถได้โดยไม่ต้องใช้รหัสผ่าน
+Use open network	ใช้เครือข่ายเปิด
 Hotspot Wi-Fi info	ข้อมูล Wi-Fi Hotspot
 Enter a hotspot name	กรุณากรอกชื่อฮอตสปอต
-Password must be at least 8 characters	รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร
+Hotspot name must be 32 bytes or less	ชื่อฮอตสปอตต้องไม่เกิน 32 ไบต์
+Password must be 8-63 characters	รหัสผ่านต้องมี 8-63 ตัวอักษร
+permission not granted	ยังไม่ได้รับสิทธิ์
+rejected	ระบบปฏิเสธการตั้งค่า
+Saving...	กำลังบันทึก...
+Est. mobile	ประมาณการ (เน็ตมือถือ)
 Turns the car's Wi-Fi hotspot on or off to share the car's SIM internet. While on, a draggable floating button stays on screen with live shared data usage, IP address and a Wi-Fi QR code to scan and connect.	เปิด/ปิด Wi-Fi Hotspot เพื่อแชร์อินเทอร์เน็ตจาก SIM รถ ขณะเปิดจะมีปุ่มลอยที่ลากย้ายตำแหน่งได้บนหน้าจอ แสดงปริมาณเน็ตที่แชร์ หมายเลข IP และ QR Code สำหรับสแกนเชื่อมต่อ
 Stopping...	กำลังปิด...
 Tap Edit to set hotspot name and password for QR code.	แตะแก้ไขเพื่อตั้งชื่อและรหัสผ่านสำหรับสร้าง QR Code

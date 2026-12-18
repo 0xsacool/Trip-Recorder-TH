@@ -1,5 +1,6 @@
 package org.triprecorderng;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
@@ -113,11 +114,68 @@ final class HotspotStats {
         return String.format(Locale.US, "%.1f MB/s", mb);
     }
 
+    /** Validates SSID (1..32 UTF-8 bytes) and WPA passphrase (8..63 UTF-8 bytes when secured). Returns null if valid. */
+    static String validateCredentials(String ssid, String pass, boolean open) {
+        String cleanSsid = ssid == null ? "" : ssid.trim();
+        if (cleanSsid.isEmpty()) return "empty_ssid";
+        int ssidBytes = cleanSsid.getBytes(StandardCharsets.UTF_8).length;
+        if (ssidBytes > 32) return "ssid_too_long";
+        if (open) return null;
+        String cleanPass = pass == null ? "" : pass;
+        if (cleanPass.isEmpty()) return "empty_pass";
+        int passBytes = cleanPass.getBytes(StandardCharsets.UTF_8).length;
+        if (cleanPass.length() < 8 || passBytes < 8) return "short_pass";
+        if (passBytes > 63) return "pass_too_long";
+        return null;
+    }
+
     /**
-     * Tracks shared bytes across samples for one session. Handles interface changes and counter resets
-     * gracefully without ever producing negative deltas or sudden jumps.
+     * Extracts only non-secret status fields (result= and state=) from child tool output for diagnostics.
+     * Any credential-bearing or unrecognized lines are dropped so secrets never reach Diag logs.
+     */
+    static String sanitizeToolLog(String rawOutput) {
+        if (rawOutput == null || rawOutput.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String line : rawOutput.split("\n")) {
+            String t = line.trim();
+            if (t.startsWith("result=") || t.startsWith("state=")) {
+                if (sb.length() > 0) sb.append(' ');
+                sb.append(t);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Strictly validates a helper "h1 ..." wire reply (exact 10 space-separated tokens, bounded integers).
+     * Returns the 10 tokens or null if malformed.
+     */
+    static String[] parseH1(String line) {
+        if (line == null || !line.startsWith("h1 ")) return null;
+        String[] p = line.split(" ");
+        if (p.length != 10 || !"h1".equals(p[0])) return null;
+        try {
+            int apState = Integer.parseInt(p[1]);
+            if (apState < -1 || apState > 20) return null;
+            Long.parseLong(p[4]);
+            Long.parseLong(p[5]);
+            int clients = Integer.parseInt(p[6]);
+            if (clients < 0 || clients > 256) return null;
+            int open = Integer.parseInt(p[7]);
+            if (open < -1 || open > 1) return null;
+            return p;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Tracks shared bytes across samples for one session using a monotonic clock.
+     * Handles interface changes, counter resets, atomic snapshot reads, and stale-rate expiration.
      */
     static final class Counter {
+        static final long RATE_STALE_MS = 3500L;
+
         private String lastSource = "";
         private long lastTx = -1;
         private long lastRx = -1;
@@ -136,13 +194,13 @@ final class HotspotStats {
             rateBytesPerSec = 0;
         }
 
-        /** Feeds a raw cumulative reading (tx = sent to clients, rx = received from clients). */
+        /** Feeds a raw cumulative reading (tx = sent to clients, rx = received from clients) using monotonic nowMs. */
         synchronized void sample(String source, long rawTx, long rawRx, long nowMs) {
             if (source == null || rawTx < 0 || rawRx < 0) {
                 rateBytesPerSec = 0;
                 return;
             }
-            if (!source.equals(lastSource) || lastTx < 0 || lastRx < 0) {
+            if (!source.equals(lastSource) || lastTx < 0 || lastRx < 0 || nowMs < lastAtMs) {
                 lastSource = source;
                 lastTx = rawTx;
                 lastRx = rawRx;
@@ -163,6 +221,13 @@ final class HotspotStats {
             lastTx = rawTx;
             lastRx = rawRx;
             lastAtMs = nowMs;
+        }
+
+        /** Atomic read of {totalBytes, txBytes, rxBytes, rateBytesPerSec}, expiring stale rates. */
+        synchronized long[] snapshot(long nowMs) {
+            long rate = (lastAtMs > 0 && nowMs >= lastAtMs && (nowMs - lastAtMs) <= RATE_STALE_MS)
+                    ? rateBytesPerSec : 0L;
+            return new long[]{totalTx + totalRx, totalTx, totalRx, rate};
         }
 
         synchronized long totalBytes() { return totalTx + totalRx; }

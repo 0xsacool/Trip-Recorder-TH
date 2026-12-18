@@ -21,13 +21,19 @@ final class QrCode {
         return x >= 0 && x < size && y >= 0 && y < size && modules[y][x];
     }
 
-    /** Formats a standard Wi-Fi QR payload recognized by iOS and Android cameras. */
+    /**
+     * Formats a standard Wi-Fi QR payload recognized by iOS and Android cameras.
+     * Returns "" when SSID is missing or when a secured network has an unknown/empty password
+     * (never downgrades a secured network with missing passphrase to nopass).
+     */
     static String wifiPayload(String ssid, String password, boolean open) {
         String s = ssid == null ? "" : ssid;
         String p = password == null ? "" : password;
-        if (open || p.isEmpty()) {
+        if (s.isEmpty()) return "";
+        if (open) {
             return "WIFI:T:nopass;S:" + escapeWifi(s) + ";;";
         }
+        if (p.isEmpty()) return "";
         return "WIFI:T:WPA;S:" + escapeWifi(s) + ";P:" + escapeWifi(p) + ";;";
     }
 

@@ -163,17 +163,18 @@ public class MainActivity extends Activity {
         if (i == null) return;
         String openTab = i.getStringExtra("open_tab");
         if ("tweaks".equals(openTab)) {
-            overlay = null;
-            tab = TAB_TWEAKS;
-            if (live) select(TAB_TWEAKS);
+            if (live) {
+                // Call select() directly so the previous tab's scroll position is saved cleanly
+                select(TAB_TWEAKS);
+            } else {
+                overlay = null;
+                tab = TAB_TWEAKS;
+            }
         }
         String blind = i.getStringExtra("blind_test");
         if (blind != null) BlindSpot.test("left".equals(blind) ? SideCamera.LEFT : SideCamera.RIGHT, i.getIntExtra("blind_secs", 20));
         double blindSpeed = i.getDoubleExtra("blind_speed", Double.NaN);
         if (!Double.isNaN(blindSpeed)) BlindSpot.testSpeed(blindSpeed, i.getIntExtra("blind_secs", 20));
-        if (i.hasExtra("hotspot_test")) {
-            Hotspot.test(this, i.getBooleanExtra("hotspot_test", false), i.getIntExtra("hotspot_secs", 60));
-        }
         final boolean add = i.getBooleanExtra("demo_trips", false);
         final boolean clear = i.getBooleanExtra("clear_demo", false);
         if (!add && !clear) return;

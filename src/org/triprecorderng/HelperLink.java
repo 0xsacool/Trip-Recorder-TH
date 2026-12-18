@@ -25,11 +25,12 @@ final class HelperLink {
         this.ctx = ctx.getApplicationContext();
     }
 
-    /** Opens the connection and checks the helper is the version this build expects. */
+    /** Opens the connection and checks the helper is the exact version this build expects. */
     synchronized boolean connect() {
         close();
+        Socket s = null;
         try {
-            Socket s = new Socket();
+            s = new Socket();
             s.connect(new InetSocketAddress("127.0.0.1", HelperVehicle.PORT), 800);
             s.setSoTimeout(1500);
             socket = s;
@@ -37,15 +38,25 @@ final class HelperLink {
             out = new PrintWriter(s.getOutputStream(), true);
             out.println(HelperLauncher.token(ctx));
             String hello = in.readLine();
-            if (hello == null || !hello.startsWith("ok") || !hello.contains(Helper.VERSION)) {
+            if (!matchesVersion(hello, Helper.VERSION)) {
                 close();
                 return false;
             }
             return true;
         } catch (IOException e) {
+            if (s != null && socket == null) {
+                try { s.close(); } catch (IOException ignored) {}
+            }
             close();
             return false;
         }
+    }
+
+    /** Matches "ok <version>" or "ok <version> ..." by exact version token rather than substring. */
+    private static boolean matchesVersion(String hello, String expected) {
+        if (hello == null || expected == null) return false;
+        String[] parts = hello.trim().split("\\s+");
+        return parts.length >= 2 && "ok".equals(parts[0]) && expected.equals(parts[1]);
     }
 
     synchronized boolean connected() {
@@ -62,15 +73,22 @@ final class HelperLink {
         return ask("proj " + state, "p1");
     }
 
-    /** Queries hotspot telemetry from the shell helper; returns raw "h1 ..." line or null. */
+    /** Queries hotspot telemetry from the shell helper; returns validated "h1 ..." line or null. */
     synchronized String hotspot() {
         if (socket == null) return null;
         try {
             out.println("hotspot");
             String line = in.readLine();
             if (line == null) throw new IOException("helper closed the connection");
-            lastReply = line;
-            return line.startsWith("h1 ") ? line : null;
+            if (HotspotStats.parseH1(line) == null) {
+                // Drop desynced or malformed session rather than reusing stale wire bytes
+                lastReply = "invalid_h1";
+                close();
+                return null;
+            }
+            // Do not store credential-bearing h1 line in lastReply (which may be logged)
+            lastReply = "h1 ok";
+            return line;
         } catch (IOException e) {
             close();
             return null;

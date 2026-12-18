@@ -4,6 +4,9 @@ package org.triprecorderng;
 public final class HotspotTest {
     public static void main(String[] args) {
         testWifiPayloadEscaping();
+        testCredentialValidation();
+        testToolLogSanitization();
+        testParseH1();
         testQrCodeStructureAcrossVersions();
         testHotspotInterfaceScoring();
         testProcNetDevAndArp();
@@ -14,10 +17,41 @@ public final class HotspotTest {
 
     private static void testWifiPayloadEscaping() {
         eq("WIFI:T:WPA;S:BYD_Atto3;P:pass1234;;", QrCode.wifiPayload("BYD_Atto3", "pass1234", false), "standard WPA");
-        eq("WIFI:T:nopass;S:FreeCarWiFi;;", QrCode.wifiPayload("FreeCarWiFi", "", true), "open network");
-        eq("WIFI:T:nopass;S:FreeCarWiFi;;", QrCode.wifiPayload("FreeCarWiFi", "", false), "empty password -> nopass");
+        eq("WIFI:T:nopass;S:FreeCarWiFi;;", QrCode.wifiPayload("FreeCarWiFi", "", true), "explicit open network");
+        eq("", QrCode.wifiPayload("SecuredNoPass", "", false), "secured with empty password must withhold QR (never nopass)");
+        eq("", QrCode.wifiPayload("", "pass1234", false), "empty SSID withholds QR");
         eq("WIFI:T:WPA;S:A\\;B\\,C\\:D;P:p\\\\\\\"1;;",
                 QrCode.wifiPayload("A;B,C:D", "p\\\"1", false), "special character escaping");
+    }
+
+    private static void testCredentialValidation() {
+        eq(null, HotspotStats.validateCredentials("BYD-Atto3", "pass1234", false), "valid WPA");
+        eq(null, HotspotStats.validateCredentials("BYD-Open", "", true), "valid explicit open");
+        eq("empty_ssid", HotspotStats.validateCredentials("   ", "pass1234", false), "blank SSID rejected");
+        eq("ssid_too_long", HotspotStats.validateCredentials(repeat('A', 33), "pass1234", false), "33-byte ASCII SSID rejected");
+        eq("ssid_too_long", HotspotStats.validateCredentials("รถไฟฟ้าบีวายดีแอตโต้สาม", "pass1234", false), "UTF-8 >32 bytes Thai SSID rejected");
+        eq("empty_pass", HotspotStats.validateCredentials("BYD-Atto3", "", false), "blank WPA password rejected (never open)");
+        eq("short_pass", HotspotStats.validateCredentials("BYD-Atto3", "1234567", false), "7-char WPA password rejected");
+        eq("pass_too_long", HotspotStats.validateCredentials("BYD-Atto3", repeat('P', 64), false), "64-byte WPA password rejected");
+        eq(null, HotspotStats.validateCredentials("BYD-Atto3", repeat('P', 63), false), "63-byte WPA password accepted");
+    }
+
+    private static void testToolLogSanitization() {
+        String secret = "SuperSecretPass99!";
+        String raw = "result=saved\nstate=13\nssid=MyCar\npass=" + secret + "\nopen=0\n";
+        String safe = HotspotStats.sanitizeToolLog(raw);
+        eq("result=saved state=13", safe, "keeps only result and state");
+        check(!safe.contains(secret), "synthetic secret must never appear in sanitized diagnostic log");
+        check(!safe.contains("pass="), "pass= key stripped from diagnostic log");
+    }
+
+    private static void testParseH1() {
+        String[] ok = HotspotStats.parseH1("h1 13 ap0 192.168.43.1 1000 2000 2 0 QllE cGFzczEyMzQ=");
+        check(ok != null && ok.length == 10 && "13".equals(ok[1]), "valid 10-token h1 parsed");
+        check(HotspotStats.parseH1("h1 13 ap0 192.168.43.1") == null, "truncated h1 rejected");
+        check(HotspotStats.parseH1("h1 99 ap0 192.168.43.1 0 0 0 0 - -") == null, "out-of-range apState rejected");
+        check(HotspotStats.parseH1("h1 13 ap0 192.168.43.1 0 0 -1 0 - -") == null, "negative clients rejected");
+        check(HotspotStats.parseH1("t1 1 2 3 4 5 6 7 8 9") == null, "wrong tag rejected");
     }
 
     private static void testQrCodeStructureAcrossVersions() {
@@ -133,6 +167,12 @@ public final class HotspotTest {
         // Simulate interface counter reset (raw drops below last)
         c.sample("if:ap0", 300, 100, 3000);
         eq(1650L, c.totalBytes(), "handles counter reset cleanly");
+        long[] fresh = c.snapshot(4000);
+        eq(1650L, fresh[0], "atomic total matches");
+        check(fresh[3] > 0L, "rate stays fresh within stale window");
+        long[] stale = c.snapshot(7000);
+        eq(1650L, stale[0], "total preserved when stale");
+        eq(0L, stale[3], "stale rate expires to 0 after 3.5s");
         c.reset();
         eq(0L, c.totalBytes(), "reset zeroes totals");
     }
