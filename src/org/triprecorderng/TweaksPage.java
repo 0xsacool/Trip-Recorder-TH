@@ -46,6 +46,8 @@ final class TweaksPage {
     private TextView hotspotRateValue;
     private TextView hotspotBreakValue;
     private Kit.Row hotspotCapRow;
+    private LinearLayout hotspotCapBarWrap;
+    private View hotspotCapBarFill;
     private Kit.SwitchView hotspotAutoSwitch;
     private Kit.SwitchView hotspotKeepSwitch;
     private Kit.SwitchView hotspotRelaySwitch;
@@ -341,6 +343,18 @@ final class TweaksPage {
         hotspotCapRow.divider();
         card.addView(hotspotCapRow.view, new LinearLayout.LayoutParams(-1, -2));
 
+        // Slim usage bar under Data limit row (visible only when a cap is set)
+        hotspotCapBarWrap = k.column();
+        hotspotCapBarWrap.setPadding(k.d(30), 0, k.d(16), k.d(10));
+        FrameLayout capTrack = new FrameLayout(c);
+        capTrack.setBackground(Ui.round(Kit.OFF_TRACK, 3 * k.scale, c));
+        hotspotCapBarFill = new View(c);
+        hotspotCapBarFill.setBackground(Ui.round(Kit.ACCENT, 3 * k.scale, c));
+        capTrack.addView(hotspotCapBarFill, new FrameLayout.LayoutParams(0, -1));
+        hotspotCapBarWrap.addView(capTrack, new LinearLayout.LayoutParams(-1, k.d(5)));
+        hotspotCapBarWrap.setVisibility(View.GONE);
+        card.addView(hotspotCapBarWrap, new LinearLayout.LayoutParams(-1, -2));
+
         // Auto-start & Keep-alive switches
         hotspotAutoSwitch = new Kit.SwitchView(c);
         Kit.Row autoRow = k.switchRow(L.t("Start when car powers on"),
@@ -461,27 +475,156 @@ final class TweaksPage {
         }
     }
 
+    private android.app.Dialog showKitDialog(View panel, int maxDesignWidth) {
+        final android.app.Dialog d = new android.app.Dialog(c);
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        d.setContentView(panel);
+        d.setCanceledOnTouchOutside(true);
+        android.view.Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            int screenW = c.getResources().getDisplayMetrics().widthPixels;
+            int targetW = Math.min(k.d(maxDesignWidth), screenW - Ui.dp(c, 36));
+            w.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            w.getDecorView().setLayoutDirection(Ui.contentDirection());
+        }
+        d.show();
+        return d;
+    }
+
+    private LinearLayout kitDialogPanel() {
+        LinearLayout panel = k.column();
+        panel.setBackground(Ui.stroke(Kit.LINE, Kit.SHEET, 20 * k.scale, c));
+        panel.setPadding(k.d(22), k.d(18), k.d(22), k.d(18));
+        return panel;
+    }
+
     private void showHotspotCapDialog() {
-        long curMb = Prefs.hotspotDataCapMb(c);
-        LinearLayout form = k.column();
-        form.setPadding(k.d(20), k.d(12), k.d(20), k.d(4));
-        form.addView(k.label(L.t("Data limit (MB)"), 13, Kit.MUTED, Kit.BOLD));
+        final long curMb = Prefs.hotspotDataCapMb(c);
+        final LinearLayout panel = kitDialogPanel();
+
+        // Header row: title + close button
+        LinearLayout head = k.row();
+        LinearLayout titleCol = k.column();
+        titleCol.addView(k.label(L.t("Data limit"), 18, Kit.TEXT, Kit.BOLD));
+        final TextView liveValue = k.label(curMb <= 0L ? L.t("Unlimited") : (curMb + " MB"),
+                22, curMb <= 0L ? Kit.MUTED : Kit.ACCENT, Kit.BOLD);
+        liveValue.setPadding(0, k.d(4), 0, 0);
+        titleCol.addView(liveValue);
+        head.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        final android.app.Dialog[] ref = new android.app.Dialog[1];
+        FrameLayout close = new FrameLayout(c);
+        close.setBackground(Ui.round(Kit.NEUTRAL_BG, 20 * k.scale, c));
+        close.addView(new Kit.IconView(c, Kit.IconView.CLOSE, Kit.SOFT),
+                new FrameLayout.LayoutParams(k.d(16), k.d(16), Gravity.CENTER));
+        close.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        head.addView(close, new LinearLayout.LayoutParams(k.d(38), k.d(38)));
+        panel.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        // Quick preset chips (touch-friendly for head unit)
+        final long[] presetValues = new long[]{0L, 100L, 500L, 1024L, 2048L, 5120L};
+        final String[] presetLabels = new String[]{L.t("Unlimited"), "100 MB", "500 MB", "1 GB", "2 GB", "5 GB"};
+        final TextView[] chipViews = new TextView[presetValues.length];
+
+        LinearLayout chipRow1 = k.row();
+        LinearLayout chipRow2 = k.row();
         final android.widget.EditText capInput = new android.widget.EditText(c);
         capInput.setSingleLine(true);
+        capInput.setBackground(null);
+        capInput.setTextColor(Kit.TEXT);
+        capInput.setHintTextColor(Kit.MUTED);
+        capInput.setHint(L.t("Unlimited"));
+        capInput.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17 * k.scale);
+        capInput.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         capInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        capInput.setPadding(0, 0, 0, 0);
         if (curMb > 0L) capInput.setText(String.valueOf(curMb));
-        form.addView(capInput, new LinearLayout.LayoutParams(-1, -2));
-        TextView hint = k.label(L.t("Leave empty for no limit. This is a total limit, not a speed limit."),
-                12.5f, Kit.MUTED, Kit.MEDIUM);
-        hint.setPadding(0, k.d(8), 0, 0);
-        form.addView(hint);
 
-        final android.app.AlertDialog dialog = Ui.show(new android.app.AlertDialog.Builder(c)
-                .setTitle(L.t("Data limit"))
-                .setView(form)
-                .setNegativeButton(L.t("Cancel"), null)
-                .setPositiveButton(L.t("Save"), null));
-        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        final Runnable paintChips = () -> {
+            String raw = capInput.getText().toString().trim();
+            long val = -1L;
+            if (raw.isEmpty()) {
+                val = 0L;
+            } else {
+                try { val = Long.parseLong(raw); } catch (NumberFormatException ignored) {}
+            }
+            if (val <= 0L) {
+                liveValue.setText(raw.isEmpty() || val == 0L ? L.t("Unlimited") : raw + " MB");
+                liveValue.setTextColor(val == 0L ? Kit.MUTED : Kit.AMBER);
+            } else if (val >= 1024L && val % 1024L == 0L) {
+                liveValue.setText((val / 1024L) + " GB (" + val + " MB)");
+                liveValue.setTextColor(Kit.ACCENT);
+            } else {
+                liveValue.setText(val + " MB");
+                liveValue.setTextColor(Kit.ACCENT);
+            }
+            for (int i = 0; i < presetValues.length; i++) {
+                boolean sel = (val == presetValues[i]);
+                chipViews[i].setTextColor(sel ? Kit.ON_ACCENT : Kit.SOFT);
+                chipViews[i].setBackground(sel
+                        ? Ui.round(Kit.ACCENT, 18 * k.scale, c)
+                        : Ui.stroke(Kit.LINE, Kit.NEUTRAL_BG, 18 * k.scale, c));
+            }
+        };
+
+        for (int i = 0; i < presetValues.length; i++) {
+            final long pv = presetValues[i];
+            TextView ch = k.label(presetLabels[i], 13, Kit.SOFT, Kit.BOLD);
+            ch.setGravity(Gravity.CENTER);
+            ch.setSingleLine(true);
+            ch.setPadding(k.d(10), 0, k.d(10), 0);
+            ch.setOnClickListener(v -> {
+                capInput.setText(pv <= 0L ? "" : String.valueOf(pv));
+                capInput.setSelection(capInput.getText().length());
+                paintChips.run();
+            });
+            chipViews[i] = ch;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, k.d(38), 1f);
+            if (i % 3 != 0) lp.setMarginStart(k.d(8));
+            (i < 3 ? chipRow1 : chipRow2).addView(ch, lp);
+        }
+        panel.addView(chipRow1, k.gap(-1, -2, 0, 14));
+        panel.addView(chipRow2, k.gap(-1, -2, 0, 8));
+
+        // Rounded custom MB input box
+        TextView inputLbl = k.label(L.t("Data limit (MB)"), 12, Kit.MUTED, Kit.BOLD);
+        panel.addView(inputLbl, k.gap(-1, -2, 0, 14));
+        LinearLayout inputBox = k.row();
+        inputBox.setBackground(Ui.stroke(Kit.LINE, Kit.CODE, 12 * k.scale, c));
+        inputBox.setPadding(k.d(14), k.d(10), k.d(14), k.d(10));
+        inputBox.addView(capInput, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView unit = k.label("MB", 13, Kit.MUTED, Kit.BOLD);
+        unit.setPadding(k.d(8), 0, 0, 0);
+        inputBox.addView(unit);
+        panel.addView(inputBox, k.gap(-1, -2, 0, 6));
+
+        capInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) { paintChips.run(); }
+        });
+        paintChips.run();
+
+        TextView hint = k.label(L.t("Leave empty for no limit. This is a total limit, not a speed limit."),
+                12, Kit.MUTED, Kit.MEDIUM);
+        hint.setLineSpacing(0, 1.15f);
+        panel.addView(hint, k.gap(-1, -2, 0, 10));
+
+        // Action pills
+        LinearLayout btns = k.row();
+        btns.setGravity(Gravity.END);
+        TextView cancelBtn = k.pill(L.t("Cancel"), false);
+        cancelBtn.setPadding(k.d(20), 0, k.d(20), 0);
+        cancelBtn.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        btns.addView(cancelBtn, new LinearLayout.LayoutParams(-2, k.d(42)));
+
+        TextView saveBtn = k.pill(L.t("Save"), true);
+        saveBtn.setPadding(k.d(24), 0, k.d(24), 0);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, k.d(42));
+        slp.setMarginStart(k.d(10));
+        saveBtn.setOnClickListener(v -> {
             String raw = capInput.getText().toString().trim();
             long mb = 0L;
             if (!raw.isEmpty()) {
@@ -495,9 +638,13 @@ final class TweaksPage {
                 }
             }
             Hotspot.setDataCapMb(c, mb);
-            dialog.dismiss();
+            if (ref[0] != null) ref[0].dismiss();
             refresh();
         });
+        btns.addView(saveBtn, slp);
+        panel.addView(btns, k.gap(-1, -2, 0, 16));
+
+        ref[0] = showKitDialog(panel, 440);
     }
 
     private void copyToClipboard(String label, String text) {
@@ -533,57 +680,94 @@ final class TweaksPage {
     }
 
     private void presentHotspotQrDialog(Hotspot.Snapshot s, String payload, boolean verified) {
-        LinearLayout box = k.column();
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(k.d(20), k.d(16), k.d(20), k.d(8));
+        final android.app.Dialog[] ref = new android.app.Dialog[1];
+        LinearLayout panel = kitDialogPanel();
 
+        // Header
+        LinearLayout head = k.row();
+        TextView title = k.label(verified ? L.t("Scan to connect") : L.t("Saved QR (unverified)"),
+                18, Kit.TEXT, Kit.BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        FrameLayout close = new FrameLayout(c);
+        close.setBackground(Ui.round(Kit.NEUTRAL_BG, 20 * k.scale, c));
+        close.addView(new Kit.IconView(c, Kit.IconView.CLOSE, Kit.SOFT),
+                new FrameLayout.LayoutParams(k.d(16), k.d(16), Gravity.CENTER));
+        close.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        head.addView(close, new LinearLayout.LayoutParams(k.d(38), k.d(38)));
+        panel.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout body = k.column();
+        body.setGravity(Gravity.CENTER_HORIZONTAL);
         if (!verified) {
             TextView warn = k.label(L.t("Not confirmed by the car yet"), 12.5f, Kit.AMBER, Kit.BOLD);
-            warn.setPadding(0, 0, 0, k.d(10));
-            box.addView(warn);
+            warn.setPadding(0, k.d(8), 0, k.d(8));
+            body.addView(warn);
         }
 
         FrameLayout frame = new FrameLayout(c);
-        frame.setPadding(k.d(10), k.d(10), k.d(10), k.d(10));
-        frame.setBackground(Ui.round(0xFFFFFFFF, 14, c));
+        frame.setPadding(k.d(12), k.d(12), k.d(12), k.d(12));
+        frame.setBackground(Ui.round(0xFFFFFFFF, 16 * k.scale, c));
         HotspotOverlay.QrView qv = new HotspotOverlay.QrView(c);
         qv.setPayload(payload);
-        int px = k.d(230);
+        int px = k.d(210);
         frame.addView(qv, new FrameLayout.LayoutParams(px, px));
-        box.addView(frame, new LinearLayout.LayoutParams(-2, -2));
+        body.addView(frame, k.gap(-2, -2, 0, 12));
 
-        TextView ssidView = k.label(s.ssid, 17, Kit.TEXT, Kit.BOLD);
-        ssidView.setPadding(0, k.d(12), 0, 0);
-        box.addView(ssidView);
-
+        // Credentials pill box
+        LinearLayout infoBox = k.row();
+        infoBox.setBackground(Ui.stroke(Kit.LINE, Kit.CODE, 14 * k.scale, c));
+        infoBox.setPadding(k.d(14), k.d(10), k.d(14), k.d(10));
+        LinearLayout credCol = k.column();
+        credCol.addView(k.label(s.ssid, 16, Kit.TEXT, Kit.BOLD));
         String passLine = s.open ? L.t("Open network")
                 : s.password.isEmpty() ? L.t("Password not set") : s.password;
-        TextView passView = k.label(passLine, 14, Kit.MUTED, Kit.MEDIUM);
+        TextView passView = k.label(passLine, 13.5f, Kit.MUTED, Kit.MEDIUM);
         passView.setTypeface(Typeface.MONOSPACE);
-        passView.setPadding(0, k.d(4), 0, 0);
-        box.addView(passView);
-
+        passView.setPadding(0, k.d(3), 0, 0);
+        credCol.addView(passView);
+        infoBox.addView(credCol, new LinearLayout.LayoutParams(0, -2, 1f));
         if (!s.ip.isEmpty()) {
-            TextView ipView = k.label(L.f("IP: %s", s.ip), 13, Kit.ACCENT, Kit.MEDIUM);
-            ipView.setTypeface(Typeface.MONOSPACE);
-            ipView.setPadding(0, k.d(6), 0, 0);
-            box.addView(ipView);
+            TextView ipBadge = k.label(s.ip, 12, Kit.ACCENT, Kit.BOLD);
+            ipBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            ipBadge.setTextDirection(View.TEXT_DIRECTION_LTR);
+            ipBadge.setPadding(k.d(10), k.d(5), k.d(10), k.d(5));
+            ipBadge.setBackground(Ui.round(Kit.ACCENT_SOFT, 10 * k.scale, c));
+            infoBox.addView(ipBadge);
         }
+        body.addView(infoBox, k.gap(-1, -2, 0, 14));
+        panel.addView(body, new LinearLayout.LayoutParams(-1, -2));
 
-        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(c)
-                .setTitle(verified ? L.t("Scan to connect") : L.t("Saved QR (unverified)"))
-                .setView(box)
-                .setPositiveButton(L.t("OK"), null);
+        // Action pills
+        LinearLayout btns = k.row();
+        btns.setGravity(Gravity.END);
         if (verified && !s.ssid.isEmpty()) {
-            b.setNeutralButton(s.open ? L.t("Copy name") : L.t("Copy password"),
-                    (d, w) -> copyToClipboard(s.open ? "ssid" : "wifi", s.open ? s.ssid : s.password));
+            TextView copyName = k.pill(L.t("Copy name"), false);
+            copyName.setOnClickListener(v -> copyToClipboard("ssid", s.ssid));
+            btns.addView(copyName, new LinearLayout.LayoutParams(-2, k.d(40)));
             if (!s.open) {
-                b.setNegativeButton(L.t("Copy name"), (d, w) -> copyToClipboard("ssid", s.ssid));
+                TextView copyPass = k.pill(L.t("Copy password"), false);
+                copyPass.setOnClickListener(v -> copyToClipboard("wifi", s.password));
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, k.d(40));
+                plp.setMarginStart(k.d(8));
+                btns.addView(copyPass, plp);
             }
         } else {
-            b.setNeutralButton(L.t("Edit"), (d, w) -> showHotspotEditDialog());
+            TextView editBtn = k.pill(L.t("Edit"), false);
+            editBtn.setOnClickListener(v -> {
+                if (ref[0] != null) ref[0].dismiss();
+                showHotspotEditDialog();
+            });
+            btns.addView(editBtn, new LinearLayout.LayoutParams(-2, k.d(40)));
         }
-        Ui.show(b);
+        TextView okBtn = k.pill(L.t("OK"), true);
+        okBtn.setPadding(k.d(22), 0, k.d(22), 0);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-2, k.d(40));
+        olp.setMarginStart(k.d(8));
+        okBtn.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        btns.addView(okBtn, olp);
+        panel.addView(btns, k.gap(-1, -2, 0, 14));
+
+        ref[0] = showKitDialog(panel, 400);
     }
 
     private void showHotspotEditDialog() {
@@ -1227,13 +1411,43 @@ final class TweaksPage {
         if (capMb <= 0L) {
             capPill.setText(L.t("Unlimited"));
             hotspotCapRow.setDesc(L.t("Leave empty for no limit. This is a total limit, not a speed limit."));
-        } else if (s.capTripped) {
-            capPill.setText(capMb + " MB");
-            hotspotCapRow.setDesc(L.f("Data limit reached (%s MB) — hotspot turned off.", String.valueOf(capMb)));
+            hotspotCapBarWrap.setVisibility(View.GONE);
         } else {
+            double usedBytes = s.totalUsedBytes;
+            double capBytes = capMb * (double) HotspotStats.DataCap.BYTES_PER_MB;
+            float frac = (float) Math.min(1.0, Math.max(0.0, usedBytes / Math.max(1.0, capBytes)));
             capPill.setText(capMb + " MB");
-            hotspotCapRow.setDesc(L.f("Total limit %1$s / %2$s MB. Turns hotspot off when reached.",
-                    HotspotStats.formatBytes(s.totalUsedBytes), String.valueOf(capMb)));
+            if (s.capTripped) {
+                hotspotCapRow.setDesc(L.f("Data limit reached (%s MB) — hotspot turned off.", String.valueOf(capMb)));
+            } else {
+                hotspotCapRow.setDesc(L.f("Total limit %1$s / %2$s MB. Turns hotspot off when reached.",
+                        HotspotStats.formatBytes(s.totalUsedBytes), String.valueOf(capMb)));
+            }
+            hotspotCapBarWrap.setVisibility(View.VISIBLE);
+            hotspotCapBarFill.setBackground(Ui.round(s.capTripped || frac >= 0.85f ? Kit.AMBER : Kit.ACCENT,
+                    3 * k.scale, c));
+            View track = (View) hotspotCapBarFill.getParent();
+            int trackW = track.getWidth();
+            if (trackW > 0) {
+                int fillW = Math.round(trackW * frac);
+                if (fillW < k.d(4) && frac > 0f) fillW = k.d(4);
+                ViewGroup.LayoutParams flp = hotspotCapBarFill.getLayoutParams();
+                if (flp.width != fillW) {
+                    flp.width = fillW;
+                    hotspotCapBarFill.setLayoutParams(flp);
+                }
+            } else {
+                final float f = frac;
+                track.post(() -> {
+                    int w = track.getWidth();
+                    if (w <= 0) return;
+                    int fw = Math.round(w * f);
+                    if (fw < k.d(4) && f > 0f) fw = k.d(4);
+                    ViewGroup.LayoutParams lp = hotspotCapBarFill.getLayoutParams();
+                    lp.width = fw;
+                    hotspotCapBarFill.setLayoutParams(lp);
+                });
+            }
         }
 
         hotspotAutoSwitch.setOn(Prefs.hotspotAutoStart(c));
