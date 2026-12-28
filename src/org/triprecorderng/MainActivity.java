@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
     private LinearLayout shellBody;
     private boolean bottomNav;
     private boolean xtremeNav;
+    private LinearLayout telemetryButton;
+    private int telemetryButtonState = -1;
     private View qaButton;
     private View settingButton;
     // title bar actions of the detail screens
@@ -138,6 +140,7 @@ public class MainActivity extends Activity {
         if(!appearanceRecreating&&(force||Prefs.lightAppearance(this)!=appearanceLight)){
             appearanceRecreating=true;
             Hotspot.syncOverlay();
+            TelemetryOverlay.sync(this);
             recreate();
         }
     }
@@ -146,6 +149,7 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(config);
         settleNavigation();
         refreshAppearance(false);
+        TelemetryOverlay.sync(this);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -199,6 +203,8 @@ public class MainActivity extends Activity {
         refreshAppearance(false);
         if(appearanceRecreating)return;
         resumed = true;
+        TelemetryOverlay.setAppForeground(this, true);
+        refreshTelemetryButton();
         updateDashboardVisibility();
         refreshDashboardMenu(true);
         ui.post(ticker);
@@ -210,6 +216,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         resumed = false;
+        TelemetryOverlay.setAppForeground(this, false);
         settleNavigation();
         appBar.animate().cancel();
         appBar.setAlpha(1);
@@ -278,6 +285,7 @@ public class MainActivity extends Activity {
             long now = System.currentTimeMillis();
             if (now - lastLoad > 8000) loadTrips(null);
             if (pageRefresh != null) pageRefresh.run();
+            refreshTelemetryButton();
             ui.postDelayed(this, DashboardRefresh.uiMs(Prefs.performanceRefresh(MainActivity.this),
                     resumed && overlay == null && tab == TAB_THIS));
         }
@@ -347,6 +355,7 @@ public class MainActivity extends Activity {
         int height=Ui.dp(this,compact ? 48 : 64);
         if(params.height!=height){params.height=height;appBar.setLayoutParams(params);}
         titleView.setTextSize(compact ? 21 : 26);
+        if (telemetryButton != null) ((LinearLayout) telemetryButton).getChildAt(1).setVisibility(compact ? View.GONE : View.VISIBLE);
         ((LinearLayout)qaButton).getChildAt(1).setVisibility(compact ? View.GONE : View.VISIBLE);
         ((LinearLayout)settingButton).getChildAt(1).setVisibility(compact ? View.GONE : View.VISIBLE);
         restoreHeader.setVisibility(collapse ? View.VISIBLE : View.GONE);
@@ -465,6 +474,18 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48));
         toggleParams.setMargins(Ui.dp(this, 8), 0, Ui.dp(this, 4), 0);
         bar.addView(menuToggle, toggleParams);
+        telemetryButton = barButton(GlyphView.OVERLAY, L.t("Float"), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                toggleFloatingTelemetry();
+            }
+        });
+        telemetryButton.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                select(TAB_TWEAKS);
+                return true;
+            }
+        });
+        bar.addView(telemetryButton);
         qaButton = barButton(GlyphView.HELP, L.t("Driving Behavior Q&A"), new View.OnClickListener() {
             @Override public void onClick(View v) {
                 showOverlay("qa");
@@ -628,6 +649,10 @@ public class MainActivity extends Activity {
                 : android.graphics.Color.TRANSPARENT);
         int vis = fullScreenPage ? View.GONE : View.VISIBLE;
         refreshDashboardMenu(true);
+        if (telemetryButton != null) {
+            telemetryButton.setVisibility(vis);
+            refreshTelemetryButton();
+        }
         qaButton.setVisibility(vis);
         settingButton.setVisibility(vis);
         refreshUpdateButton();
@@ -652,6 +677,86 @@ public class MainActivity extends Activity {
         row.addView(t);
         row.setOnClickListener(l);
         return row;
+    }
+
+    private void refreshTelemetryButton() {
+        if (telemetryButton == null) return;
+        boolean on = Prefs.telemetryFloating(this);
+        int accent = Prefs.newThemeAccent(this);
+        int activeColor = appearanceLight ? Kit.ACCENT : (accent != 0 ? accent : Kit.ACCENT);
+        int fg = on ? activeColor : Ui.TEXT_VALUE;
+        int state = (fg & ~1) | (on ? 1 : 0);
+        if (state == telemetryButtonState) return;
+        telemetryButtonState = state;
+        ((GlyphView) telemetryButton.getChildAt(0)).setColor(fg);
+        ((TextView) telemetryButton.getChildAt(1)).setTextColor(fg);
+        telemetryButton.setPadding(Ui.dp(this, on ? 12 : 18), Ui.dp(this, 6),
+                Ui.dp(this, on ? 12 : 6), Ui.dp(this, 6));
+        telemetryButton.setBackground(on ? Ui.round(Kit.ACCENT_SOFT, 16, this) : null);
+    }
+
+    private void toggleFloatingTelemetry() {
+        boolean next = !Prefs.telemetryFloating(this);
+        if (!next) {
+            Prefs.setTelemetryFloating(this, false);
+            Hotspot.onTelemetryToggleChanged(this, false);
+            refreshTelemetryButton();
+            TelemetryOverlay.sync(this);
+            toast(L.t("Floating telemetry off"));
+            return;
+        }
+        if (!TelemetryOverlay.canDrawOverlay(this)) {
+            AlertDialog.Builder b = new AlertDialog.Builder(this)
+                    .setTitle(L.t("Needs overlay permission"))
+                    .setMessage(L.t("Allow drawing over other apps so the floating telemetry window can appear."))
+                    .setNegativeButton(L.t("Cancel"), null);
+            if (Prefs.linkEnabled(this)) {
+                b.setPositiveButton(L.t("Allow"), (d, w) -> {
+                    Prefs.setTelemetryFloating(this, true);
+                    Hotspot.onTelemetryToggleChanged(this, true);
+                    refreshTelemetryButton();
+                    TelemetryOverlay.allowPermissions(this);
+                    toast(L.t("Allowing..."));
+                });
+                b.setNeutralButton(L.t("Open settings"), (d, w) -> {
+                    Prefs.setTelemetryFloating(this, true);
+                    Hotspot.onTelemetryToggleChanged(this, true);
+                    refreshTelemetryButton();
+                    openOverlayPermissionSetting();
+                });
+            } else {
+                b.setPositiveButton(L.t("Open settings"), (d, w) -> {
+                    Prefs.setTelemetryFloating(this, true);
+                    Hotspot.onTelemetryToggleChanged(this, true);
+                    refreshTelemetryButton();
+                    openOverlayPermissionSetting();
+                });
+            }
+            Ui.show(b);
+            return;
+        }
+        Prefs.setTelemetryFloating(this, true);
+        Hotspot.onTelemetryToggleChanged(this, true);
+        refreshTelemetryButton();
+        TelemetryOverlay.sync(this);
+        if (!Prefs.linkEnabled(this)) {
+            toast(Prefs.telemetryAutoHideInApp(this)
+                    ? L.t("Floating telemetry on over other apps (turn on Vehicle data link for camera auto-hide)")
+                    : L.t("Floating telemetry on (turn on Vehicle data link for camera auto-hide)"));
+        } else {
+            toast(Prefs.telemetryAutoHideInApp(this)
+                    ? L.t("Floating telemetry on — appears over other apps")
+                    : L.t("Floating telemetry on"));
+        }
+    }
+
+    private void openOverlayPermissionSetting() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Throwable t) {
+            toast(L.t("Could not open settings"));
+        }
     }
 
     private void select(int index) {
@@ -1929,6 +2034,7 @@ private void leaveTabs() {
         static final int SHARE = 3;
         static final int PIN = 4;
         static final int TRASH = 5;
+        static final int OVERLAY = 6;
         private final int kind;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -1977,6 +2083,12 @@ private void leaveTabs() {
                     c.drawLine(cx - r * 0.5f, cy + r * 0.9f, cx + r * 0.5f, cy + r * 0.9f, p);
                     c.drawLine(cx + r * 0.5f, cy + r * 0.9f, cx + r * 0.65f, cy - r * 0.55f, p);
                     break;
+                case OVERLAY: {
+                    float rad = r * 0.22f;
+                    c.drawRoundRect(cx - r * 0.95f, cy - r * 0.72f, cx + r * 0.95f, cy + r * 0.72f, rad, rad, p);
+                    c.drawRoundRect(cx + r * 0.05f, cy - r * 0.42f, cx + r * 0.72f, cy + r * 0.14f, rad * 0.7f, rad * 0.7f, p);
+                    break;
+                }
                 case BACK:
                     c.drawLine(cx + r * 0.35f, cy - r * 0.8f, cx - r * 0.45f, cy, p);
                     c.drawLine(cx - r * 0.45f, cy, cx + r * 0.35f, cy + r * 0.8f, p);

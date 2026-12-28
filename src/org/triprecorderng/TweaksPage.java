@@ -35,6 +35,13 @@ final class TweaksPage {
     private final Kit k;
 
     // what refresh() keeps up to date
+    private TextView telemetryState;
+    private Kit.SwitchView telemetrySwitch;
+    private Kit.Row telemetryAllowRow;
+    private Kit.Row telemetryMetricsRow;
+    private Kit.Row telemetryColorRow;
+    private Kit.Row telemetryStyleRow;
+    private Kit.SwitchView telemetryAutoHideSwitch;
     private TextView hotspotState;
     private Kit.SwitchView hotspotSwitch;
     private Kit.Row hotspotAllowRow;
@@ -121,7 +128,8 @@ final class TweaksPage {
         ScrollView sv = new ScrollView(c);
         sv.setVerticalScrollBarEnabled(false);
         LinearLayout left = k.column();
-        left.addView(hotspotCard());
+        left.addView(telemetryFloatCard());
+        left.addView(hotspotCard(), k.gap(-1, -2, 0, 8));
         left.addView(chargingDiagnosticsCard(), k.gap(-1, -2, 0, 8));
         left.addView(roamingCard(), k.gap(-1, -2, 0, 8));
         left.addView(cloudCard(), k.gap(-1, -2, 0, 8));
@@ -222,6 +230,931 @@ final class TweaksPage {
     }
 
     // ---- cards ---------------------------------------------------------------------------------------
+    private View telemetryFloatCard() {
+        LinearLayout card = k.card();
+
+        LinearLayout big = k.row();
+        big.setPadding(k.d(16), k.d(10), k.d(16), k.d(10));
+        LinearLayout text = k.column();
+        text.addView(k.label(L.t("Floating telemetry"), 17, Kit.TEXT, Kit.BOLD));
+        TextView desc = k.label(L.t("Show live battery temperature, power and consumption over other apps."),
+                12.5f, Kit.MUTED, Kit.MEDIUM);
+        desc.setPadding(0, k.d(3), 0, 0);
+        text.addView(desc);
+        telemetryState = k.label("", 13, Kit.MUTED, Kit.BOLD);
+        telemetryState.setPadding(0, k.d(3), 0, 0);
+        text.addView(telemetryState);
+        big.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
+        telemetrySwitch = new Kit.SwitchView(c);
+        big.addView(telemetrySwitch, new LinearLayout.LayoutParams(k.d(60), k.d(34)));
+        big.setMinimumHeight(k.d(60));
+        big.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = !Prefs.telemetryFloating(c);
+                Prefs.setTelemetryFloating(c, on);
+                Hotspot.onTelemetryToggleChanged(c, on);
+                TelemetryOverlay.sync(c);
+                refresh();
+            }
+        });
+        card.addView(big, new LinearLayout.LayoutParams(-1, -2));
+
+        telemetryAllowRow = k.buttonRow(L.t("Needs overlay permission"),
+                L.t("Allow drawing over other apps so the floating telemetry window can appear."),
+                L.t("Allow"), true);
+        telemetryAllowRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (Prefs.linkEnabled(c)) {
+                    TelemetryOverlay.allowPermissions(c);
+                } else {
+                    openOverlayPermissionSetting();
+                }
+                refresh();
+            }
+        });
+        telemetryAllowRow.divider();
+        card.addView(telemetryAllowRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        telemetryMetricsRow = k.buttonRow(L.t("Displayed metrics"), "", L.t("Customize"), false);
+        telemetryMetricsRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showTelemetryMetricsDialog();
+            }
+        });
+        telemetryMetricsRow.divider();
+        card.addView(telemetryMetricsRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        telemetryColorRow = k.buttonRow(L.t("Color theme"), "", L.t("Change"), false);
+        telemetryColorRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showTelemetryColorDialog();
+            }
+        });
+        telemetryColorRow.divider();
+        card.addView(telemetryColorRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        telemetryStyleRow = k.buttonRow(L.t("Layout, size & opacity"), "", L.t("Change"), false);
+        telemetryStyleRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showTelemetryStyleDialog();
+            }
+        });
+        telemetryStyleRow.divider();
+        card.addView(telemetryStyleRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        telemetryAutoHideSwitch = new Kit.SwitchView(c);
+        Kit.Row hideRow = k.switchRow(L.t("Hide inside EV TripLog"),
+                L.t("Automatically hides while viewing EV TripLog and reappears over other apps."),
+                telemetryAutoHideSwitch, true);
+        hideRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setTelemetryAutoHideInApp(c, !Prefs.telemetryAutoHideInApp(c));
+                TelemetryOverlay.sync(c);
+                refresh();
+            }
+        });
+        hideRow.divider();
+        card.addView(hideRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        return card;
+    }
+
+    private void showTelemetryMetricsDialog() {
+        final android.app.Dialog[] ref = new android.app.Dialog[1];
+        final LinearLayout panel = kitDialogPanel();
+
+        LinearLayout head = k.row();
+        head.addView(k.label(L.t("Displayed metrics"), 18, Kit.TEXT, Kit.BOLD));
+        final TextView countBadge = k.label("", 12.5f, Kit.ACCENT, Kit.BOLD);
+        countBadge.setPadding(k.d(10), k.d(4), k.d(10), k.d(4));
+        countBadge.setBackground(Ui.round(Kit.ACCENT_SOFT, 12 * k.scale, c));
+        LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(-2, -2);
+        cblp.setMarginStart(k.d(10));
+        head.addView(countBadge, cblp);
+        head.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        FrameLayout close = new FrameLayout(c);
+        close.setBackground(Ui.round(Kit.NEUTRAL_BG, 20 * k.scale, c));
+        close.addView(new Kit.IconView(c, Kit.IconView.CLOSE, Kit.SOFT),
+                new FrameLayout.LayoutParams(k.d(16), k.d(16), Gravity.CENTER));
+        close.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        head.addView(close, new LinearLayout.LayoutParams(k.d(38), k.d(38)));
+        panel.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        // Top interactive live capsule preview & 1..6 reorder strip (drag OR two-tap swap OR quick arrows)
+        LinearLayout orderCard = k.column();
+        orderCard.setBackground(Ui.stroke(Kit.LINE, Kit.CODE, 14 * k.scale, c));
+        orderCard.setPadding(k.d(12), k.d(10), k.d(12), k.d(12));
+        orderCard.setClipChildren(false);
+        orderCard.setClipToPadding(false);
+
+        LinearLayout orderBar = k.row();
+        orderBar.setMinimumHeight(k.d(30));
+        final TextView orderHint = k.label(L.t("Drag or tap 2 items to reorder"), 12, Kit.MUTED, Kit.MEDIUM);
+        orderHint.setSingleLine(true);
+        orderHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        orderBar.addView(orderHint, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        final LinearLayout quickActions = k.row();
+        quickActions.setVisibility(View.GONE);
+        orderBar.addView(quickActions, new LinearLayout.LayoutParams(-2, -2));
+        orderCard.addView(orderBar, new LinearLayout.LayoutParams(-1, -2));
+
+        final LinearLayout orderStrip = k.row();
+        orderStrip.setGravity(Gravity.CENTER_VERTICAL);
+        orderCard.addView(orderStrip, k.gap(-1, -2, 0, 8));
+        panel.addView(orderCard, k.gap(-1, -2, 0, 10));
+
+        // 3-column visual metric card grid inside a bounded ScrollView (updates in place, zero scroll jump)
+        final int maxH = Math.min(k.d(316), (int) (c.getResources().getDisplayMetrics().heightPixels * 0.48f));
+        ScrollView scroll = new ScrollView(c) {
+            @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST));
+            }
+        };
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout grid = k.column();
+        scroll.addView(grid, new ViewGroup.LayoutParams(-1, -2));
+        panel.addView(scroll, k.gap(-1, -2, 0, 10));
+
+        final TelemetryOverlayModel.Metric[] all = TelemetryOverlayModel.Metric.values();
+        final LinearLayout[] cardViews = new LinearLayout[all.length];
+        final FrameLayout[] iconBoxes = new FrameLayout[all.length];
+        final TelemetryIcons.MetricIconView[] iconViews = new TelemetryIcons.MetricIconView[all.length];
+        final TextView[] nameViews = new TextView[all.length];
+        final TextView[] sampleViews = new TextView[all.length];
+        final TextView[] rankBadges = new TextView[all.length];
+        final int[] pickedIdx = new int[]{-1};
+        final Runnable[] renderRef = new Runnable[1];
+
+        final int cols = 3;
+        LinearLayout curRow = null;
+        for (int i = 0; i < all.length; i++) {
+            final TelemetryOverlayModel.Metric m = all[i];
+            if (i % cols == 0) {
+                curRow = k.row();
+                grid.addView(curRow, k.gap(-1, -2, 0, i == 0 ? 0 : 8));
+            }
+
+            LinearLayout card = k.row();
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setPadding(k.d(10), k.d(9), k.d(10), k.d(9));
+            card.setMinimumHeight(k.d(58));
+
+            FrameLayout icBox = new FrameLayout(c);
+            TelemetryIcons.MetricIconView ic = new TelemetryIcons.MetricIconView(c, m, Kit.SOFT);
+            icBox.addView(ic, new FrameLayout.LayoutParams(k.d(20), k.d(20), Gravity.CENTER));
+            card.addView(icBox, new LinearLayout.LayoutParams(k.d(36), k.d(36)));
+
+            LinearLayout txt = k.column();
+            TextView nm = k.label(TelemetryOverlay.metricLabel(m), 13, Kit.TEXT, Kit.BOLD);
+            nm.setSingleLine(true);
+            nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            txt.addView(nm);
+
+            TextView smp = k.label(TelemetryIcons.sampleValue(m), 11.5f, Kit.MUTED, Kit.MEDIUM);
+            smp.setFontFeatureSettings("tnum");
+            smp.setSingleLine(true);
+            smp.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            smp.setPadding(0, k.d(2), 0, 0);
+            txt.addView(smp);
+
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+            tlp.setMarginStart(k.d(10));
+            tlp.setMarginEnd(k.d(6));
+            card.addView(txt, tlp);
+
+            TextView badge = k.label("+", 12, Kit.MUTED, Kit.BOLD);
+            badge.setGravity(Gravity.CENTER);
+            card.addView(badge, new LinearLayout.LayoutParams(k.d(24), k.d(24)));
+
+            card.setOnClickListener(v -> {
+                java.util.List<TelemetryOverlayModel.Metric> cur = Prefs.telemetryMetrics(c);
+                boolean isSelected = cur.contains(m);
+                if (isSelected && cur.size() <= 1) {
+                    android.widget.Toast.makeText(c, L.t("Keep at least 1 metric"),
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!isSelected && cur.size() >= TelemetryOverlayModel.MAX_PILL_METRICS) {
+                    android.widget.Toast.makeText(c, L.t("Maximum 6 metrics on the capsule"),
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                pickedIdx[0] = -1;
+                Prefs.setTelemetryMetrics(c, TelemetryOverlayModel.toggleMetric(cur, m));
+                TelemetryOverlay.sync(c);
+                renderRef[0].run();
+                refresh();
+            });
+
+            cardViews[i] = card;
+            iconBoxes[i] = icBox;
+            iconViews[i] = ic;
+            nameViews[i] = nm;
+            sampleViews[i] = smp;
+            rankBadges[i] = badge;
+
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i % cols != 0) clp.setMarginStart(k.d(8));
+            curRow.addView(card, clp);
+        }
+        if (curRow != null && all.length % cols != 0) {
+            int rem = cols - (all.length % cols);
+            for (int r = 0; r < rem; r++) {
+                LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, 1, 1f);
+                sp.setMarginStart(k.d(8));
+                curRow.addView(new View(c), sp);
+            }
+        }
+
+        renderRef[0] = () -> {
+            final java.util.List<TelemetryOverlayModel.Metric> selected = Prefs.telemetryMetrics(c);
+            if (pickedIdx[0] >= selected.size()) pickedIdx[0] = -1;
+            countBadge.setText(L.f("%1$d / %2$d selected", selected.size(), TelemetryOverlayModel.MAX_PILL_METRICS));
+
+            orderHint.setText(pickedIdx[0] >= 0
+                    ? L.t("Tap another item to swap or use arrows")
+                    : L.t("Drag or tap 2 items to reorder"));
+            orderHint.setTextColor(pickedIdx[0] >= 0 ? Kit.ACCENT : Kit.MUTED);
+
+            quickActions.removeAllViews();
+            if (pickedIdx[0] >= 0 && pickedIdx[0] < selected.size()) {
+                final int pIdx = pickedIdx[0];
+                final TelemetryOverlayModel.Metric pm = selected.get(pIdx);
+                quickActions.setVisibility(View.VISIBLE);
+
+                TextView leftBtn = k.label("◀", 11.5f, pIdx > 0 ? Kit.TEXT : Kit.DOT_OFF, Kit.BOLD);
+                leftBtn.setGravity(Gravity.CENTER);
+                leftBtn.setBackground(Ui.round(Kit.NEUTRAL_BG, 8 * k.scale, c));
+                leftBtn.setOnClickListener(v -> {
+                    if (pIdx > 0) {
+                        java.util.List<TelemetryOverlayModel.Metric> next = TelemetryOverlayModel.moveMetricTo(
+                                Prefs.telemetryMetrics(c), pIdx, pIdx - 1);
+                        pickedIdx[0] = pIdx - 1;
+                        Prefs.setTelemetryMetrics(c, next);
+                        TelemetryOverlay.sync(c);
+                        renderRef[0].run();
+                        refresh();
+                    }
+                });
+                quickActions.addView(leftBtn, new LinearLayout.LayoutParams(k.d(36), k.d(28)));
+
+                TextView rightBtn = k.label("▶", 11.5f, pIdx < selected.size() - 1 ? Kit.TEXT : Kit.DOT_OFF, Kit.BOLD);
+                rightBtn.setGravity(Gravity.CENTER);
+                rightBtn.setBackground(Ui.round(Kit.NEUTRAL_BG, 8 * k.scale, c));
+                rightBtn.setOnClickListener(v -> {
+                    java.util.List<TelemetryOverlayModel.Metric> cur = Prefs.telemetryMetrics(c);
+                    if (pIdx < cur.size() - 1) {
+                        java.util.List<TelemetryOverlayModel.Metric> next = TelemetryOverlayModel.moveMetricTo(
+                                cur, pIdx, pIdx + 1);
+                        pickedIdx[0] = pIdx + 1;
+                        Prefs.setTelemetryMetrics(c, next);
+                        TelemetryOverlay.sync(c);
+                        renderRef[0].run();
+                        refresh();
+                    }
+                });
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(k.d(36), k.d(28));
+                rlp.setMarginStart(k.d(6));
+                quickActions.addView(rightBtn, rlp);
+
+                if (selected.size() > 1) {
+                    boolean lightApp = Kit.CARD == 0xFFFFFFFF;
+                    TextView remBtn = k.label(L.t("Remove"), 11.5f, lightApp ? 0xFFB33636 : 0xFFE08080, Kit.BOLD);
+                    remBtn.setGravity(Gravity.CENTER);
+                    remBtn.setPadding(k.d(10), 0, k.d(10), 0);
+                    remBtn.setBackground(Ui.round(lightApp ? 0x1FB33636 : 0x28D16868, 8 * k.scale, c));
+                    remBtn.setOnClickListener(v -> {
+                        pickedIdx[0] = -1;
+                        Prefs.setTelemetryMetrics(c, TelemetryOverlayModel.toggleMetric(Prefs.telemetryMetrics(c), pm));
+                        TelemetryOverlay.sync(c);
+                        renderRef[0].run();
+                        refresh();
+                    });
+                    LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(-2, k.d(28));
+                    xlp.setMarginStart(k.d(6));
+                    quickActions.addView(remBtn, xlp);
+                }
+            } else {
+                quickActions.setVisibility(View.GONE);
+            }
+
+            TelemetryIcons.OrderStrip.Style ost = new TelemetryIcons.OrderStrip.Style(
+                    Kit.CARD, Kit.LINE, Kit.ACCENT_SOFT, Kit.ACCENT,
+                    Kit.TEXT, Kit.MUTED, k.scale, true);
+            TelemetryIcons.OrderStrip.populate(c, orderStrip, selected, pickedIdx[0], ost,
+                    new TelemetryIcons.OrderStrip.Listener() {
+                        @Override public void onMove(int fromIdx, int toIdx) {
+                            pickedIdx[0] = -1;
+                            Prefs.setTelemetryMetrics(c, TelemetryOverlayModel.moveMetricTo(
+                                    Prefs.telemetryMetrics(c), fromIdx, toIdx));
+                            TelemetryOverlay.sync(c);
+                            renderRef[0].run();
+                            refresh();
+                        }
+
+                        @Override public void onTapSlot(int idx) {
+                            if (pickedIdx[0] < 0) {
+                                pickedIdx[0] = idx;
+                                renderRef[0].run();
+                            } else if (pickedIdx[0] == idx) {
+                                pickedIdx[0] = -1;
+                                renderRef[0].run();
+                            } else {
+                                java.util.List<TelemetryOverlayModel.Metric> next = TelemetryOverlayModel.swapMetrics(
+                                        Prefs.telemetryMetrics(c), pickedIdx[0], idx);
+                                pickedIdx[0] = -1;
+                                Prefs.setTelemetryMetrics(c, next);
+                                TelemetryOverlay.sync(c);
+                                renderRef[0].run();
+                                refresh();
+                            }
+                        }
+                    });
+
+            for (int i = 0; i < all.length; i++) {
+                int rankIdx = selected.indexOf(all[i]);
+                boolean sel = rankIdx >= 0;
+                cardViews[i].setBackground(sel
+                        ? Ui.stroke(Kit.ACCENT, Kit.ACCENT_SOFT, 12 * k.scale, c)
+                        : Ui.stroke(Kit.LINE, Kit.NEUTRAL_BG, 12 * k.scale, c));
+                iconBoxes[i].setBackground(Ui.round(sel ? Kit.ACCENT_SOFT : Kit.CODE, 10 * k.scale, c));
+                iconViews[i].setColor(sel ? Kit.ACCENT : Kit.SOFT);
+                nameViews[i].setTextColor(sel ? Kit.TEXT : Kit.SOFT);
+                sampleViews[i].setTextColor(sel ? Kit.ACCENT : Kit.MUTED);
+                rankBadges[i].setText(sel ? String.valueOf(rankIdx + 1) : "+");
+                rankBadges[i].setTextColor(sel ? Kit.ON_ACCENT : Kit.MUTED);
+                rankBadges[i].setBackground(sel
+                        ? Ui.round(Kit.ACCENT, 12 * k.scale, c)
+                        : Ui.stroke(Kit.LINE, Kit.CODE, 12 * k.scale, c));
+            }
+        };
+        renderRef[0].run();
+
+        LinearLayout btns = k.row();
+        btns.setGravity(Gravity.END);
+        TextView resetBtn = k.pill(L.t("Reset"), false);
+        resetBtn.setOnClickListener(v -> {
+            pickedIdx[0] = -1;
+            Prefs.setTelemetryMetrics(c, TelemetryOverlayModel.defaultMetrics());
+            TelemetryOverlay.sync(c);
+            renderRef[0].run();
+            refresh();
+        });
+        btns.addView(resetBtn, new LinearLayout.LayoutParams(-2, k.d(40)));
+
+        TextView doneBtn = k.pill(L.t("Done"), true);
+        doneBtn.setPadding(k.d(22), 0, k.d(22), 0);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-2, k.d(40));
+        olp.setMarginStart(k.d(10));
+        doneBtn.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        btns.addView(doneBtn, olp);
+        panel.addView(btns, k.gap(-1, -2, 0, 12));
+
+        ref[0] = showKitDialog(panel, 760);
+    }
+
+    private void showTelemetryColorDialog() {
+        final android.app.Dialog[] ref = new android.app.Dialog[1];
+        final LinearLayout panel = kitDialogPanel();
+
+        LinearLayout head = k.row();
+        head.addView(k.label(L.t("Color theme"), 18, Kit.TEXT, Kit.BOLD),
+                new LinearLayout.LayoutParams(0, -2, 1f));
+        FrameLayout close = new FrameLayout(c);
+        close.setBackground(Ui.round(Kit.NEUTRAL_BG, 20 * k.scale, c));
+        close.addView(new Kit.IconView(c, Kit.IconView.CLOSE, Kit.SOFT),
+                new FrameLayout.LayoutParams(k.d(16), k.d(16), Gravity.CENTER));
+        close.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        head.addView(close, new LinearLayout.LayoutParams(k.d(38), k.d(38)));
+        panel.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        // Live preview capsule reflecting chosen palette + accent
+        final LinearLayout previewWrap = new LinearLayout(c);
+        previewWrap.setGravity(Gravity.CENTER);
+        previewWrap.setPadding(k.d(12), k.d(14), k.d(12), k.d(14));
+        previewWrap.setBackground(Ui.round(Kit.CODE, 14 * k.scale, c));
+        final LinearLayout previewPill = k.row();
+        previewPill.setPadding(k.d(14), k.d(9), k.d(16), k.d(9));
+        final View previewDot = new View(c);
+        LinearLayout.LayoutParams pdlp = new LinearLayout.LayoutParams(k.d(9), k.d(9));
+        pdlp.setMarginEnd(k.d(10));
+        previewPill.addView(previewDot, pdlp);
+        final TextView previewLbl1 = k.label(L.t("BAT TEMP"), 10, Kit.MUTED, Kit.MEDIUM);
+        final TextView previewVal1 = k.label("34°C", 15, Kit.TEXT, Kit.BOLD);
+        LinearLayout pc1 = k.column();
+        pc1.addView(previewLbl1);
+        pc1.addView(previewVal1);
+        previewPill.addView(pc1);
+        final View previewDiv = new View(c);
+        LinearLayout.LayoutParams pdivLp = new LinearLayout.LayoutParams(Math.max(1, Ui.dp(c, 1)), k.d(24));
+        pdivLp.setMarginStart(k.d(12));
+        pdivLp.setMarginEnd(k.d(12));
+        previewPill.addView(previewDiv, pdivLp);
+        final TextView previewLbl2 = k.label(L.t("POWER"), 10, Kit.MUTED, Kit.MEDIUM);
+        final TextView previewVal2 = k.label("+16.4 kW", 15, Kit.TEXT, Kit.BOLD);
+        LinearLayout pc2 = k.column();
+        pc2.addView(previewLbl2);
+        pc2.addView(previewVal2);
+        previewPill.addView(pc2);
+        previewWrap.addView(previewPill, new LinearLayout.LayoutParams(-2, -2));
+        panel.addView(previewWrap, k.gap(-1, -2, 0, 12));
+
+        // 2-column grid of all 6 surface themes
+        panel.addView(k.label(L.t("Surface palette"), 12.5f, Kit.MUTED, Kit.BOLD), k.gap(-1, -2, 0, 12));
+        final TelemetryOverlayModel.ColorPreset[] presets = TelemetryOverlayModel.ColorPreset.values();
+        final LinearLayout[] presetCards = new LinearLayout[presets.length];
+        final TextView[] presetChecks = new TextView[presets.length];
+
+        final TelemetryOverlayModel.AccentPreset[] accents = TelemetryOverlayModel.AccentPreset.values();
+        final FrameLayout[] accentRings = new FrameLayout[accents.length];
+        final View[] accentDots = new View[accents.length];
+        final TextView[] accentLabels = new TextView[accents.length];
+
+        final Runnable paint = () -> {
+            boolean day = TelemetryOverlay.isDayLightMode(c);
+            TelemetryOverlayModel.ColorPreset curP = Prefs.telemetryPalette(c);
+            TelemetryOverlayModel.AccentPreset curA = Prefs.telemetryAccent(c);
+            TelemetryOverlay.Palette active = TelemetryOverlay.Palette.resolve(curP, curA, day);
+
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setColor(active.surface(Prefs.telemetryOpacity(c)));
+            pillBg.setCornerRadius(k.d(18));
+            pillBg.setStroke(Math.max(1, Ui.dp(c, 1)), active.hairline);
+            previewPill.setBackground(pillBg);
+            GradientDrawable dotG = new GradientDrawable();
+            dotG.setShape(GradientDrawable.OVAL);
+            dotG.setColor(active.accent);
+            previewDot.setBackground(dotG);
+            previewLbl1.setTextColor(active.textTertiary);
+            previewVal1.setTextColor(active.textPrimary);
+            previewDiv.setBackgroundColor(active.divider);
+            previewLbl2.setTextColor(active.textTertiary);
+            previewVal2.setTextColor(active.textPrimary);
+
+            for (int i = 0; i < presets.length; i++) {
+                boolean sel = presets[i] == curP;
+                TelemetryOverlay.Palette sample = TelemetryOverlay.Palette.resolve(presets[i], curA, day);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(sample.surface(100));
+                bg.setCornerRadius(k.d(12));
+                bg.setStroke(sel ? Math.max(2, Ui.dp(c, 2)) : Math.max(1, Ui.dp(c, 1)),
+                        sel ? Kit.ACCENT : sample.hairline);
+                presetCards[i].setBackground(bg);
+                presetChecks[i].setVisibility(sel ? View.VISIBLE : View.INVISIBLE);
+            }
+
+            for (int i = 0; i < accents.length; i++) {
+                boolean sel = accents[i] == curA;
+                GradientDrawable ring = new GradientDrawable();
+                ring.setShape(GradientDrawable.OVAL);
+                ring.setColor(0x00000000);
+                if (sel) ring.setStroke(Math.max(2, Ui.dp(c, 2)), Kit.ACCENT);
+                accentRings[i].setBackground(ring);
+                GradientDrawable d = new GradientDrawable();
+                d.setShape(GradientDrawable.OVAL);
+                d.setColor(TelemetryOverlay.Palette.swatchColor(accents[i], active.light));
+                accentDots[i].setBackground(d);
+                accentLabels[i].setTextColor(sel ? Kit.TEXT : Kit.MUTED);
+            }
+        };
+
+        LinearLayout gridRow = null;
+        boolean dayNow = TelemetryOverlay.isDayLightMode(c);
+        for (int i = 0; i < presets.length; i++) {
+            final TelemetryOverlayModel.ColorPreset cp = presets[i];
+            if (i % 2 == 0) {
+                gridRow = k.row();
+                panel.addView(gridRow, k.gap(-1, -2, 0, i == 0 ? 8 : 6));
+            }
+            TelemetryOverlay.Palette sample = TelemetryOverlay.Palette.resolve(cp, TelemetryOverlayModel.AccentPreset.AUTO, dayNow);
+            LinearLayout card = k.row();
+            card.setPadding(k.d(12), k.d(10), k.d(10), k.d(10));
+            View swatch = new View(c);
+            GradientDrawable sg = new GradientDrawable();
+            sg.setShape(GradientDrawable.OVAL);
+            sg.setColor(sample.accent);
+            swatch.setBackground(sg);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(k.d(10), k.d(10));
+            slp.setMarginEnd(k.d(8));
+            card.addView(swatch, slp);
+            TextView nm = k.label(TelemetryOverlay.paletteName(cp), 12.5f, sample.textPrimary, Kit.BOLD);
+            nm.setSingleLine(true);
+            nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            card.addView(nm, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView chk = k.label("✓", 13, Kit.ACCENT, Kit.BOLD);
+            card.addView(chk);
+            card.setOnClickListener(v -> {
+                Prefs.setTelemetryPalette(c, cp);
+                TelemetryOverlay.sync(c);
+                paint.run();
+                refresh();
+            });
+            presetCards[i] = card;
+            presetChecks[i] = chk;
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i % 2 == 1) clp.setMarginStart(k.d(8));
+            gridRow.addView(card, clp);
+        }
+
+        // Accent color swatches
+        panel.addView(k.label(L.t("Accent color"), 12.5f, Kit.MUTED, Kit.BOLD), k.gap(-1, -2, 0, 12));
+        LinearLayout accRow = k.row();
+        for (int i = 0; i < accents.length; i++) {
+            final TelemetryOverlayModel.AccentPreset ap = accents[i];
+            LinearLayout col = k.column();
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+            FrameLayout ring = new FrameLayout(c);
+            View dot = new View(c);
+            ring.addView(dot, new FrameLayout.LayoutParams(k.d(22), k.d(22), Gravity.CENTER));
+            if (ap == TelemetryOverlayModel.AccentPreset.AUTO) {
+                TextView aTag = k.label("A", 11, 0xFFFFFFFF, Kit.BOLD);
+                aTag.setGravity(Gravity.CENTER);
+                ring.addView(aTag, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            }
+            col.addView(ring, new LinearLayout.LayoutParams(k.d(34), k.d(34)));
+            TextView al = k.label(TelemetryOverlay.accentName(ap), 10.5f, Kit.MUTED, Kit.MEDIUM);
+            al.setSingleLine(true);
+            al.setGravity(Gravity.CENTER);
+            al.setPadding(0, k.d(3), 0, 0);
+            col.addView(al);
+            col.setOnClickListener(v -> {
+                Prefs.setTelemetryAccent(c, ap);
+                TelemetryOverlay.sync(c);
+                paint.run();
+                refresh();
+            });
+            accentRings[i] = ring;
+            accentDots[i] = dot;
+            accentLabels[i] = al;
+            accRow.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        panel.addView(accRow, k.gap(-1, -2, 0, 8));
+        paint.run();
+
+        LinearLayout btns = k.row();
+        btns.setGravity(Gravity.END);
+        TextView resetBtn = k.pill(L.t("Reset"), false);
+        resetBtn.setOnClickListener(v -> {
+            Prefs.setTelemetryPalette(c, TelemetryOverlayModel.ColorPreset.OEM_AUTO);
+            Prefs.setTelemetryAccent(c, TelemetryOverlayModel.AccentPreset.AUTO);
+            TelemetryOverlay.sync(c);
+            paint.run();
+            refresh();
+        });
+        btns.addView(resetBtn, new LinearLayout.LayoutParams(-2, k.d(40)));
+
+        TextView doneBtn = k.pill(L.t("Done"), true);
+        doneBtn.setPadding(k.d(22), 0, k.d(22), 0);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-2, k.d(40));
+        olp.setMarginStart(k.d(10));
+        doneBtn.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        btns.addView(doneBtn, olp);
+        panel.addView(btns, k.gap(-1, -2, 0, 14));
+
+        ref[0] = showKitDialog(panel, 460);
+    }
+
+    private void showTelemetryStyleDialog() {
+        final android.app.Dialog[] ref = new android.app.Dialog[1];
+        final LinearLayout panel = kitDialogPanel();
+
+        LinearLayout head = k.row();
+        head.addView(k.label(L.t("Layout, size & opacity"), 18, Kit.TEXT, Kit.BOLD),
+                new LinearLayout.LayoutParams(0, -2, 1f));
+        FrameLayout close = new FrameLayout(c);
+        close.setBackground(Ui.round(Kit.NEUTRAL_BG, 20 * k.scale, c));
+        close.addView(new Kit.IconView(c, Kit.IconView.CLOSE, Kit.SOFT),
+                new FrameLayout.LayoutParams(k.d(16), k.d(16), Gravity.CENTER));
+        close.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        head.addView(close, new LinearLayout.LayoutParams(k.d(38), k.d(38)));
+        panel.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        // 2-column landscape studio: Left = Live Map Preview Stage, Right = Visual Layout + Sliders + Fixed % Presets
+        LinearLayout body = k.row();
+        body.setGravity(Gravity.TOP);
+
+        // ---- Left column: Live automotive map preview stage ----
+        FrameLayout stage = new FrameLayout(c);
+        stage.setBackground(Ui.round(0xFF101824, 14 * k.scale, c));
+        stage.setClipToOutline(true);
+        stage.setMinimumHeight(k.d(272));
+
+        final TelemetryIcons.MapPreviewStageView mapStage = new TelemetryIcons.MapPreviewStageView(c);
+        stage.addView(mapStage, new FrameLayout.LayoutParams(-1, -1));
+
+        final TextView liveTag = k.label(L.t("Live preview"), 10.5f, Kit.SOFT, Kit.BOLD);
+        liveTag.setPadding(k.d(9), k.d(4), k.d(9), k.d(4));
+        FrameLayout.LayoutParams ltlp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        ltlp.setMargins(k.d(10), k.d(10), 0, 0);
+        stage.addView(liveTag, ltlp);
+
+        final FrameLayout capsuleHost = new FrameLayout(c);
+        capsuleHost.setPadding(k.d(12), k.d(36), k.d(12), k.d(38));
+        stage.addView(capsuleHost, new FrameLayout.LayoutParams(-1, -1));
+
+        final TextView summaryPill = k.label("", 11, Kit.TEXT, Kit.BOLD);
+        summaryPill.setSingleLine(true);
+        summaryPill.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        summaryPill.setPadding(k.d(10), k.d(4), k.d(10), k.d(4));
+        FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        splp.setMargins(k.d(10), 0, k.d(10), k.d(10));
+        stage.addView(summaryPill, splp);
+
+        body.addView(stage, new LinearLayout.LayoutParams(0, -1, 0.43f));
+
+        // ---- Right column: Layout schematics + Size slider & % presets + Opacity slider & % presets ----
+        LinearLayout controls = k.column();
+        LinearLayout.LayoutParams ctrlLp = new LinearLayout.LayoutParams(0, -2, 0.57f);
+        ctrlLp.setMarginStart(k.d(16));
+        body.addView(controls, ctrlLp);
+
+        controls.addView(k.label(L.t("Layout"), 12.5f, Kit.MUTED, Kit.BOLD));
+        LinearLayout layRow = k.row();
+        final String[] layLabels = new String[]{L.t("Horizontal (over map)"), L.t("Vertical (side dock)")};
+        final LinearLayout[] layCards = new LinearLayout[2];
+        final TelemetryIcons.LayoutSchematicView[] laySchems = new TelemetryIcons.LayoutSchematicView[2];
+        final TextView[] layTextViews = new TextView[2];
+        controls.addView(layRow, k.gap(-1, -2, 0, 8));
+
+        final int[] sizePresets = TelemetryOverlayModel.SIZE_PRESETS;
+        final TextView[] sizeChipViews = new TextView[sizePresets.length];
+        final TextView sizeLabel = k.label("", 12.5f, Kit.MUTED, Kit.BOLD);
+
+        final int[] opPresets = TelemetryOverlayModel.OPACITY_PRESETS;
+        final TextView[] opChipViews = new TextView[opPresets.length];
+        final TextView opLabel = k.label("", 12.5f, Kit.MUTED, Kit.BOLD);
+
+        final int[] liveSizePct = new int[]{Prefs.telemetrySizePct(c)};
+        final int[] liveOpPct = new int[]{Prefs.telemetryOpacity(c)};
+        final java.util.List<TelemetryOverlayModel.Metric> previewMetrics = Prefs.telemetryMetrics(c);
+
+        final TelemetryIcons.OemSliderView sizeSlider = new TelemetryIcons.OemSliderView(
+                c, TelemetryOverlayModel.MIN_SIZE_PCT, TelemetryOverlayModel.MAX_SIZE_PCT, 5);
+        sizeSlider.setTicks(sizePresets);
+        sizeSlider.setColors(Kit.OFF_TRACK, Kit.ACCENT, Kit.TEXT, Kit.ACCENT, Kit.MUTED);
+        sizeSlider.setValue(liveSizePct[0]);
+
+        final TelemetryIcons.OemSliderView opSlider = new TelemetryIcons.OemSliderView(
+                c, TelemetryOverlayModel.MIN_OPACITY, TelemetryOverlayModel.MAX_OPACITY, 1);
+        opSlider.setTicks(opPresets);
+        opSlider.setColors(Kit.OFF_TRACK, Kit.ACCENT, Kit.TEXT, Kit.ACCENT, Kit.MUTED);
+        opSlider.setValue(liveOpPct[0]);
+
+        final Runnable paint = () -> {
+            int curLay = Prefs.telemetryLayout(c);
+            boolean vert = curLay == TelemetryOverlayModel.LAYOUT_VERTICAL;
+            int szPct = liveSizePct[0];
+            int opPct = liveOpPct[0];
+
+            // 1. Update live map preview stage & miniature capsule
+            boolean day = TelemetryOverlay.isDayLightMode(c);
+            TelemetryOverlay.Palette pal = TelemetryOverlay.Palette.resolve(
+                    Prefs.telemetryPalette(c), Prefs.telemetryAccent(c), day);
+            mapStage.setTheme(pal.light, pal.accent);
+            liveTag.setTextColor(pal.light ? 0xFF334455 : 0xFFB8C6D6);
+            liveTag.setBackground(Ui.round(pal.light ? 0xCCF4F6F9 : 0xAA0C131E, 10 * k.scale, c));
+            summaryPill.setTextColor(pal.light ? 0xFF1A232E : 0xFFE8EEF5);
+            summaryPill.setBackground(Ui.round(pal.light ? 0xDCF4F6F9 : 0xBA0C131E, 10 * k.scale, c));
+            summaryPill.setText(TelemetryOverlay.layoutName(curLay) + " · " + szPct + "% · " + opPct + "%");
+
+            capsuleHost.removeAllViews();
+            float sc = 0.72f * TelemetryOverlayModel.scaleFactorFromPct(szPct);
+            LinearLayout pill = new LinearLayout(c);
+            pill.setOrientation(vert ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            pill.setGravity(Gravity.CENTER);
+            int pH = Math.max(4, Math.round(k.d(vert ? 9 : 11) * sc));
+            int pV = Math.max(4, Math.round(k.d(vert ? 9 : 7) * sc));
+            pill.setPadding(pH, pV, pH, pV);
+            GradientDrawable pBg = new GradientDrawable();
+            pBg.setColor(pal.surface(opPct));
+            pBg.setCornerRadius(k.d(vert ? 14 : 20) * sc);
+            pBg.setStroke(Math.max(1, Ui.dp(c, 1)), pal.hairline);
+            pill.setBackground(pBg);
+
+            View dot = new View(c);
+            GradientDrawable dg = new GradientDrawable();
+            dg.setShape(GradientDrawable.OVAL);
+            dg.setColor(pal.accent);
+            dot.setBackground(dg);
+            int dotSz = Math.max(5, Math.round(k.d(8) * sc));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dotSz, dotSz);
+            if (vert) dlp.bottomMargin = Math.max(3, Math.round(k.d(5) * sc));
+            else dlp.setMarginEnd(Math.max(4, Math.round(k.d(8) * sc)));
+            pill.addView(dot, dlp);
+
+            int maxItems = Math.min(previewMetrics.size(), vert ? 4 : 3);
+            for (int i = 0; i < maxItems; i++) {
+                TelemetryOverlayModel.Metric m = previewMetrics.get(i);
+                if (i > 0) {
+                    View div = new View(c);
+                    div.setBackgroundColor(pal.divider);
+                    if (vert) {
+                        LinearLayout.LayoutParams dv = new LinearLayout.LayoutParams(
+                                Math.max(16, Math.round(k.d(42) * sc)), Math.max(1, Ui.dp(c, 1)));
+                        dv.topMargin = Math.max(2, Math.round(k.d(4) * sc));
+                        dv.bottomMargin = dv.topMargin;
+                        pill.addView(div, dv);
+                    } else {
+                        LinearLayout.LayoutParams dv = new LinearLayout.LayoutParams(
+                                Math.max(1, Ui.dp(c, 1)), Math.max(12, Math.round(k.d(22) * sc)));
+                        dv.setMarginStart(Math.max(4, Math.round(k.d(8) * sc)));
+                        dv.setMarginEnd(dv.getMarginStart());
+                        pill.addView(div, dv);
+                    }
+                }
+                LinearLayout col = k.column();
+                col.setGravity(vert ? Gravity.CENTER_HORIZONTAL : Gravity.START);
+                TextView l = new TextView(c);
+                l.setText(TelemetryOverlay.shortLabel(m));
+                l.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, Math.max(7.5f, 9.5f * k.scale * sc));
+                l.setTextColor(pal.textTertiary);
+                l.setIncludeFontPadding(false);
+                l.setSingleLine(true);
+                l.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                col.addView(l);
+
+                TextView v = new TextView(c);
+                v.setText(TelemetryIcons.sampleValue(m));
+                v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, Math.max(10f, 13.5f * k.scale * sc));
+                v.setTypeface(Typeface.DEFAULT_BOLD);
+                v.setFontFeatureSettings("tnum");
+                v.setTextColor(pal.textPrimary);
+                v.setIncludeFontPadding(false);
+                v.setSingleLine(true);
+                v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                col.addView(v);
+                pill.addView(col);
+            }
+            capsuleHost.addView(pill, new FrameLayout.LayoutParams(
+                    -2, -2, vert ? (Gravity.CENTER_VERTICAL | Gravity.END) : Gravity.CENTER));
+
+            // 2. Update layout schematic cards
+            for (int i = 0; i < layCards.length; i++) {
+                boolean sel = i == curLay;
+                layCards[i].setBackground(sel
+                        ? Ui.stroke(Kit.ACCENT, Kit.ACCENT_SOFT, 12 * k.scale, c)
+                        : Ui.stroke(Kit.LINE, Kit.NEUTRAL_BG, 12 * k.scale, c));
+                layTextViews[i].setTextColor(sel ? Kit.ACCENT : Kit.SOFT);
+                laySchems[i].setColors(
+                        Kit.CODE,
+                        sel ? Kit.ACCENT : Kit.LINE,
+                        Kit.LINE,
+                        sel ? Kit.ACCENT : Kit.OFF_THUMB,
+                        sel ? Kit.ON_ACCENT : Kit.CARD);
+            }
+
+            // 3. Update size label & fixed % presets
+            sizeLabel.setText(L.t("Window size") + " · " + szPct + "%");
+            for (int i = 0; i < sizeChipViews.length; i++) {
+                boolean sel = szPct == sizePresets[i];
+                sizeChipViews[i].setTextColor(sel ? Kit.ON_ACCENT : Kit.SOFT);
+                sizeChipViews[i].setBackground(sel
+                        ? Ui.round(Kit.ACCENT, 16 * k.scale, c)
+                        : Ui.stroke(Kit.LINE, Kit.NEUTRAL_BG, 16 * k.scale, c));
+            }
+
+            // 4. Update opacity label & fixed % presets
+            opLabel.setText(L.t("Opacity") + " · " + opPct + "%");
+            for (int i = 0; i < opChipViews.length; i++) {
+                boolean sel = opPct == opPresets[i];
+                opChipViews[i].setTextColor(sel ? Kit.ON_ACCENT : Kit.SOFT);
+                opChipViews[i].setBackground(sel
+                        ? Ui.round(Kit.ACCENT, 16 * k.scale, c)
+                        : Ui.stroke(Kit.LINE, Kit.NEUTRAL_BG, 16 * k.scale, c));
+            }
+        };
+
+        for (int i = 0; i < 2; i++) {
+            final int mode = i;
+            LinearLayout card = k.column();
+            card.setGravity(Gravity.CENTER_HORIZONTAL);
+            card.setPadding(k.d(10), k.d(9), k.d(10), k.d(9));
+            TelemetryIcons.LayoutSchematicView sch = new TelemetryIcons.LayoutSchematicView(c, i == 1);
+            card.addView(sch, new LinearLayout.LayoutParams(k.d(64), k.d(38)));
+            TextView lbl = k.label(layLabels[i], 12.5f, Kit.SOFT, Kit.BOLD);
+            lbl.setSingleLine(true);
+            lbl.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            lbl.setGravity(Gravity.CENTER);
+            lbl.setPadding(0, k.d(6), 0, 0);
+            card.addView(lbl, new LinearLayout.LayoutParams(-1, -2));
+            card.setOnClickListener(v -> {
+                Prefs.setTelemetryLayout(c, mode);
+                TelemetryOverlay.sync(c);
+                paint.run();
+                refresh();
+            });
+            layCards[i] = card;
+            laySchems[i] = sch;
+            layTextViews[i] = lbl;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i > 0) lp.setMarginStart(k.d(8));
+            layRow.addView(card, lp);
+        }
+
+        // Window size slider + fixed % preset chips
+        controls.addView(sizeLabel, k.gap(-1, -2, 0, 12));
+        sizeSlider.setListener(new TelemetryIcons.OemSliderView.Listener() {
+            @Override public void onChanged(int value, boolean fromUser) {
+                liveSizePct[0] = value;
+                paint.run();
+            }
+
+            @Override public void onReleased(int value) {
+                liveSizePct[0] = value;
+                Prefs.setTelemetrySizePct(c, value);
+                TelemetryOverlay.sync(c);
+                paint.run();
+                refresh();
+            }
+        });
+        controls.addView(sizeSlider, k.gap(-1, k.d(34), 0, 4));
+
+        LinearLayout sizeRow = k.row();
+        for (int i = 0; i < sizePresets.length; i++) {
+            final int pct = sizePresets[i];
+            TextView ch = k.label(pct + "%", 12.5f, Kit.SOFT, Kit.BOLD);
+            ch.setGravity(Gravity.CENTER);
+            ch.setSingleLine(true);
+            ch.setOnClickListener(v -> {
+                liveSizePct[0] = pct;
+                sizeSlider.setValue(pct);
+                Prefs.setTelemetrySizePct(c, pct);
+                TelemetryOverlay.sync(c);
+                paint.run();
+                refresh();
+            });
+            sizeChipViews[i] = ch;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, k.d(34), 1f);
+            if (i > 0) lp.setMarginStart(k.d(8));
+            sizeRow.addView(ch, lp);
+        }
+        controls.addView(sizeRow, k.gap(-1, -2, 0, 4));
+
+        // Opacity slider + fixed % preset chips
+        controls.addView(opLabel, k.gap(-1, -2, 0, 12));
+        opSlider.setListener(new TelemetryIcons.OemSliderView.Listener() {
+            @Override public void onChanged(int value, boolean fromUser) {
+                liveOpPct[0] = value;
+                paint.run();
+            }
+
+            @Override public void onReleased(int value) {
+                liveOpPct[0] = value;
+                Prefs.setTelemetryOpacity(c, value);
+                TelemetryOverlay.sync(c);
+                paint.run();
+                refresh();
+            }
+        });
+        controls.addView(opSlider, k.gap(-1, k.d(34), 0, 4));
+
+        LinearLayout opRow = k.row();
+        for (int i = 0; i < opPresets.length; i++) {
+            final int pct = opPresets[i];
+            TextView ch = k.label(pct + "%", 12.5f, Kit.SOFT, Kit.BOLD);
+            ch.setGravity(Gravity.CENTER);
+            ch.setSingleLine(true);
+            ch.setOnClickListener(v -> {
+                liveOpPct[0] = pct;
+                opSlider.setValue(pct);
+                Prefs.setTelemetryOpacity(c, pct);
+                TelemetryOverlay.sync(c);
+                paint.run();
+                refresh();
+            });
+            opChipViews[i] = ch;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, k.d(34), 1f);
+            if (i > 0) lp.setMarginStart(k.d(6));
+            opRow.addView(ch, lp);
+        }
+        controls.addView(opRow, k.gap(-1, -2, 0, 4));
+
+        panel.addView(body, k.gap(-1, -2, 0, 12));
+        paint.run();
+
+        LinearLayout btns = k.row();
+        btns.setGravity(Gravity.END);
+        TextView posBtn = k.pill(L.t("Reset position"), false);
+        posBtn.setOnClickListener(v -> {
+            TelemetryOverlay.resetPosition(c);
+            android.widget.Toast.makeText(c, L.t("Window position reset"),
+                    android.widget.Toast.LENGTH_SHORT).show();
+        });
+        btns.addView(posBtn, new LinearLayout.LayoutParams(-2, k.d(40)));
+
+        TextView doneBtn = k.pill(L.t("Done"), true);
+        doneBtn.setPadding(k.d(22), 0, k.d(22), 0);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-2, k.d(40));
+        olp.setMarginStart(k.d(10));
+        doneBtn.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
+        btns.addView(doneBtn, olp);
+        panel.addView(btns, k.gap(-1, -2, 0, 14));
+
+        ref[0] = showKitDialog(panel, 780);
+    }
+
     private View hotspotCard() {
         LinearLayout card = k.card();
 
@@ -1258,6 +2191,12 @@ final class TweaksPage {
         addExplain(explain, L.t("How changes are made"),
                 L.t("Changes go through the car's network debugging, so the Vehicle data link must be turned on "
                         + "in Setting."));
+        addExplain(explain, L.t("Floating telemetry"),
+                L.t("Shows a draggable floating HUD with customizable live vehicle metrics (battery temperature, "
+                        + "motor power, consumption, battery level, cell voltage, speed, and trip stats) over other "
+                        + "apps. Tap the capsule to expand full details and quick customization. Always hides when "
+                        + "the screen turns off. Automatic hiding for reverse gear and turn-signal cameras requires "
+                        + "the Vehicle data link to be turned on in Setting."));
         addExplain(explain, L.t("Wi-Fi Hotspot"),
                 L.t("Turns the car's Wi-Fi hotspot on or off to share the car's SIM internet. While on, a "
                         + "draggable floating button stays on screen with live shared data usage, IP address "
@@ -1288,6 +2227,7 @@ final class TweaksPage {
 
         LinearLayout cmds = k.column();
         cmds.addView(k.label(L.t("Commands"), 12.5f, Kit.MUTED, Kit.BOLD));
+        addCommand(cmds, L.t("Floating telemetry"), Hotspot.overlayPermissionCommand(c));
         addCommand(cmds, L.t("Wi-Fi Hotspot"),
                 Hotspot.toolCommandText() + "\n" + Hotspot.permissionCommandText(c));
         addCommand(cmds, L.t("Data roaming"),
@@ -1495,7 +2435,77 @@ final class TweaksPage {
         }
     }
 
+    private void refreshTelemetryFloat() {
+        boolean on = Prefs.telemetryFloating(c);
+        boolean permitted = TelemetryOverlay.canDrawOverlay(c);
+        telemetrySwitch.setOn(on);
+        if (!on) {
+            telemetryState.setText(L.t("Off"));
+            telemetryState.setTextColor(Kit.MUTED);
+        } else if (!permitted) {
+            telemetryState.setText(L.t("Needs overlay permission"));
+            telemetryState.setTextColor(Kit.AMBER);
+        } else if (!RecorderService.live.running) {
+            telemetryState.setText(L.t("Service stopped"));
+            telemetryState.setTextColor(Kit.AMBER);
+        } else if (Hotspot.isReverseGear() || BlindSpot.isSuppressingOverlays()
+                || Hotspot.isOemTurnCameraActive()) {
+            telemetryState.setText(L.t("Hidden for camera safety"));
+            telemetryState.setTextColor(Kit.AMBER);
+        } else if (!Prefs.linkEnabled(c)) {
+            if (TelemetryOverlay.isShowing()) {
+                telemetryState.setText(L.t("Showing now — camera auto-hide needs Vehicle data link"));
+            } else if (Prefs.telemetryAutoHideInApp(c)) {
+                telemetryState.setText(L.t("Active over other apps — camera auto-hide needs Vehicle data link"));
+            } else {
+                telemetryState.setText(L.t("Ready — camera auto-hide needs Vehicle data link"));
+            }
+            telemetryState.setTextColor(Kit.AMBER);
+        } else if (TelemetryOverlay.isShowing()) {
+            telemetryState.setText(Hotspot.isGearSensorLive()
+                    ? L.t("Showing now")
+                    : L.t("Showing now — waiting for gear/camera link"));
+            telemetryState.setTextColor(Kit.ACCENT);
+        } else if (Prefs.telemetryAutoHideInApp(c)) {
+            telemetryState.setText(Hotspot.isGearSensorLive()
+                    ? L.t("Active — shown over other apps")
+                    : L.t("Active over other apps — waiting for gear/camera link"));
+            telemetryState.setTextColor(Kit.ACCENT);
+        } else {
+            telemetryState.setText(Hotspot.isGearSensorLive()
+                    ? L.t("Ready")
+                    : L.t("Ready — waiting for gear/camera link"));
+            telemetryState.setTextColor(Kit.ACCENT);
+        }
+
+        telemetryAllowRow.setVisible(on && !permitted);
+        TextView allowPill = (TextView) telemetryAllowRow.control;
+        allowPill.setText(TelemetryOverlay.PERM_ACTION.state == Tweaks.Action.BUSY ? L.t("Allowing...")
+                : TelemetryOverlay.PERM_ACTION.state == Tweaks.Action.OK ? L.t("Allowed") : L.t("Allow"));
+        telemetryAllowRow.setDesc(TelemetryOverlay.PERM_ACTION.state == Tweaks.Action.FAILED
+                ? TelemetryOverlay.PERM_ACTION.detail
+                : L.t("Allow drawing over other apps so the floating telemetry window can appear."));
+
+        java.util.List<TelemetryOverlayModel.Metric> selected = Prefs.telemetryMetrics(c);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < selected.size(); i++) {
+            if (i > 0) sb.append(" · ");
+            sb.append(TelemetryOverlay.metricLabel(selected.get(i)));
+        }
+        telemetryMetricsRow.setDesc(sb.toString());
+        TelemetryOverlayModel.ColorPreset cp = Prefs.telemetryPalette(c);
+        TelemetryOverlayModel.AccentPreset ap = Prefs.telemetryAccent(c);
+        telemetryColorRow.setDesc(ap == TelemetryOverlayModel.AccentPreset.AUTO
+                ? TelemetryOverlay.paletteName(cp)
+                : TelemetryOverlay.paletteName(cp) + " · " + TelemetryOverlay.accentName(ap));
+        telemetryStyleRow.setDesc(TelemetryOverlay.layoutName(Prefs.telemetryLayout(c))
+                + " · " + L.t("Size") + " " + Prefs.telemetrySizePct(c) + "%"
+                + " · " + L.t("Opacity") + " " + Prefs.telemetryOpacity(c) + "%");
+        telemetryAutoHideSwitch.setOn(Prefs.telemetryAutoHideInApp(c));
+    }
+
     private void refresh() {
+        refreshTelemetryFloat();
         refreshHotspot();
         int roam = shownRoaming();
         boolean on = roam == 1;

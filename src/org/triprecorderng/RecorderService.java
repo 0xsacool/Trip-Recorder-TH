@@ -68,6 +68,7 @@ public class RecorderService extends Service {
         volatile double frontRpm = Double.NaN;
         volatile long frontRpmWall;
         volatile long driveWall;
+        volatile long driveMono;
         volatile double power = Double.NaN;
         volatile double soc = Double.NaN;
         volatile double elec = Double.NaN;
@@ -89,6 +90,8 @@ public class RecorderService extends Service {
     static final Live live = new Live();
     /** Set by the resumed Activity only while a live dashboard is visible. */
     static volatile boolean dashboardVisible;
+    /** Set by TelemetryOverlay while the floating telemetry window is visible on screen. */
+    static volatile boolean telemetryOverlayVisible;
     /** The trip being recorded right now (read-only for the UI), or null. */
     static volatile Trip current;
     static final VehicleProviderHolder holder = new VehicleProviderHolder();
@@ -200,6 +203,15 @@ public class RecorderService extends Service {
         registerReceiver(shutdownReceiver, new IntentFilter(Intent.ACTION_SHUTDOWN));
         live.running = true;
         live.startedWall = System.currentTimeMillis();
+        if (Prefs.telemetryFloating(this) && Prefs.linkEnabled(this)) {
+            Hotspot.ensureSafetyWatcher(this);
+        }
+        TelemetryOverlay.sync(this);
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        TelemetryOverlay.sync(this);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -221,6 +233,7 @@ public class RecorderService extends Service {
         }
         BlindSpot.shutdown();
         Hotspot.shutdown();
+        TelemetryOverlay.shutdown();
         try {
             unregisterReceiver(shutdownReceiver);
         } catch (Throwable ignored) {
@@ -298,8 +311,10 @@ public class RecorderService extends Service {
             live.frontRpm=Double.NaN;live.frontRpmWall=0;rpmAvailable=false;
             lastMotorPollMs = 0;
             live.driveWall = 0;
+            live.driveMono = 0;
             live.telemetryWall = 0;
             live.error = "no vehicle data path (" + provider.report().replace('\n', ' ') + ")";
+            TelemetryOverlay.onServiceTick(this);
             maybeNotify(now, L.t("No vehicle data"));
             return;
         }
@@ -307,6 +322,7 @@ public class RecorderService extends Service {
             motorEnergy.reset();
             live.telemetryWall = 0;
             live.driveWall = 0;
+            live.driveMono = 0;
             live.motorPower = Double.NaN;
             live.motorPowerWall = 0;
             live.frontRpm=Double.NaN;live.frontRpmWall=0;rpmAvailable=false;
@@ -317,11 +333,13 @@ public class RecorderService extends Service {
         live.vehicle = v.name();
         live.error = v.lastError();
         // Preserve speed sampling and trip recording cadence. Collect motor power at 1 Hz
-        // while recording off-screen; the visible dashboard may request faster updates.
+        // while recording off-screen or showing the floating telemetry window; the visible dashboard may request faster updates.
         boolean visible = dashboardVisible;
-        long motorInterval = trip != null && !visible ? 1000
+        boolean overlayActive = telemetryOverlayVisible;
+        long motorInterval = (trip != null || overlayActive) && !visible ? 1000
                 : DashboardRefresh.motorMs(Prefs.performanceRefresh(this), visible);
-        boolean pollMotor = (visible || trip != null) && DashboardRefresh.due(now, lastMotorPollMs, motorInterval);
+        boolean pollMotor = (visible || overlayActive || trip != null)
+                && DashboardRefresh.due(now, lastMotorPollMs, motorInterval);
         double speed = v.sampleSpeed(pollMotor);
         live.speed = speed;
         if (pollMotor) {
@@ -335,6 +353,7 @@ public class RecorderService extends Service {
             lastMotorPollMs = now;
         }
         live.driveWall = System.currentTimeMillis();
+        live.driveMono = SystemClock.elapsedRealtime();
         if (!Double.isNaN(speed)) lastDataMs = now;
         charges.update(v, wall, now);
         if (now - lastLiveMs >= 5000) {
@@ -342,8 +361,8 @@ public class RecorderService extends Service {
             live.soc = v.socPercent();
             live.telemetry = v.telemetry();
             live.telemetryWall = wall;
-            // Reuse the existing slow telemetry outside the dashboard, avoiding a second power read.
-            if (!visible && trip == null) {
+            // Reuse the existing slow telemetry outside the dashboard/overlay, avoiding a second power read.
+            if (!visible && !overlayActive && trip == null) {
                 live.motorPower = live.telemetry[2];
                 live.motorPowerWall = System.currentTimeMillis();
                 lastMotorPollMs = now;
@@ -360,6 +379,7 @@ public class RecorderService extends Service {
             live.elecRange = v.elecRangeKm();
             live.fuelRange = v.fuelRangeKm();
         }
+        TelemetryOverlay.onServiceTick(this);
 
         if (now - lastPowerPollMs >= POWER_POLL_MS) {
             power = v.powerLevel();

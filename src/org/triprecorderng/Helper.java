@@ -198,6 +198,7 @@ public final class Helper {
      * flick of it for a fraction of a second. The signal counts as on when either says so.
      */
     private static synchronized String turnSnapshot() {
+        int g = gear();
         try {
             if (light == null) {
                 light = Class.forName("android.hardware.bydauto.light.BYDAutoLightDevice")
@@ -214,9 +215,9 @@ public final class Helper {
                 // an older unit without the lamp output: the stalk alone has to do
             }
             int state = lamps >= 2 && lamps <= 5 ? lamps : stalk == 3 || stalk == 5 ? stalk : 1;
-            return "t1 " + state + " " + lamps + " " + stalk + " " + gear();
+            return "t1 " + state + " " + lamps + " " + stalk + " " + g;
         } catch (Throwable t) {
-            return "t1 nan";
+            return "t1 nan -1 -1 " + g;
         }
     }
 

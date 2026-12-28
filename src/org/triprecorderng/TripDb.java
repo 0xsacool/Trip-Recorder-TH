@@ -12,7 +12,8 @@ import java.util.List;
 /** Local SQLite storage: one row per trip plus an optional GPS track per trip. */
 final class TripDb extends SQLiteOpenHelper {
     private static final String NAME = "trips.db";
-    private static final int VERSION = 10;
+    private static final int VERSION = 11;
+    private static final int RANGE_PAGE_SIZE = 16;
 
     private static TripDb instance;
     private final Context appCtx;
@@ -42,6 +43,7 @@ final class TripDb extends SQLiteOpenHelper {
                 + "trip_id TEXT, ts INTEGER, lat REAL, lon REAL, alt REAL, gps_speed REAL,"
                 + "car_speed REAL, bearing REAL, soc REAL, elec REAL)");
         db.execSQL("CREATE INDEX points_trip ON points(trip_id, ts)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS trips_ended_start ON trips(ended, start_ms DESC, id DESC)");
         createEvents(db);
         createCharges(db);
         createBilling(db);
@@ -115,6 +117,9 @@ final class TripDb extends SQLiteOpenHelper {
         }
         if (oldV < 10) {
             for (String col : new String[]{"distance_mode", "distance_factor", "raw_distance_km", "gps_km", "gps_covered_s", "gps_missing_s", "gps_gap_km", "gps_fallback_km", "journey_gps_seed_km", "journey_gps_seed_raw_km"}) addTripColumnIfMissing(db, col);
+        }
+        if (oldV < 11) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS trips_ended_start ON trips(ended, start_ms DESC, id DESC)");
         }
     }
 
@@ -361,6 +366,56 @@ final class TripDb extends SQLiteOpenHelper {
         List<Trip> out = new ArrayList<>();
         Cursor c = getReadableDatabase().rawQuery(
                 "SELECT " + COLS + " FROM trips ORDER BY start_ms DESC", null);
+        try {
+            while (c.moveToNext()) out.add(read(c));
+        } finally {
+            c.close();
+        }
+        return out;
+    }
+
+    /**
+     * Reads newest ended trips in small indexed pages (LIMIT 16) until 5 qualifying trips are found
+     * for {@link RangeEstimate#consumption}, avoiding full-table scans, sorting, or retaining full history.
+     */
+    double dynamicRangeConsumption() {
+        List<Trip> picked = new ArrayList<>(5);
+        long beforeStartMs = Long.MAX_VALUE;
+        String beforeId = null;
+        while (picked.size() < 5) {
+            List<Trip> batch = readEndedTripsPage(beforeStartMs, beforeId, RANGE_PAGE_SIZE);
+            if (batch.isEmpty()) break;
+            for (int i = 0; i < batch.size(); i++) {
+                Trip t = batch.get(i);
+                beforeStartMs = t.startMs;
+                beforeId = t.id;
+                if (!RangeEstimate.valid(t.distanceKm) || t.distanceKm < 3 || t.energyIsMotorEstimate()) continue;
+                double energy = t.energyUsed();
+                double per100 = energy / t.distanceKm * 100.0;
+                if (!RangeEstimate.valid(per100) || per100 < 5 || per100 > 100) continue;
+                picked.add(t);
+                if (picked.size() >= 5) break;
+            }
+            if (batch.size() < RANGE_PAGE_SIZE) break;
+        }
+        return RangeEstimate.consumption(picked);
+    }
+
+    private synchronized List<Trip> readEndedTripsPage(long beforeStartMs, String beforeId, int limit) {
+        List<Trip> out = new ArrayList<>(limit);
+        Cursor c;
+        if (beforeId == null) {
+            c = getReadableDatabase().rawQuery(
+                    "SELECT " + COLS + " FROM trips WHERE ended=1 ORDER BY start_ms DESC, id DESC LIMIT ?",
+                    new String[]{String.valueOf(limit)});
+        } else {
+            c = getReadableDatabase().rawQuery(
+                    "SELECT " + COLS + " FROM trips WHERE ended=1"
+                            + " AND (start_ms < ? OR (start_ms = ? AND id < ?))"
+                            + " ORDER BY start_ms DESC, id DESC LIMIT ?",
+                    new String[]{String.valueOf(beforeStartMs), String.valueOf(beforeStartMs),
+                            beforeId, String.valueOf(limit)});
+        }
         try {
             while (c.moveToNext()) out.add(read(c));
         } finally {

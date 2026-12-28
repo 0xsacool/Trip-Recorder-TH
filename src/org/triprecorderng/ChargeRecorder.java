@@ -43,6 +43,8 @@ final class ChargeRecorder {
     static volatile Charge current;
     /** One line for the This Trip screen, empty when not charging. */
     static volatile String status = "";
+    /** Latest observed live charging power in kW while a session is active, or NaN. */
+    static volatile double livePowerKw = Double.NaN;
     static volatile String diagnostics = "";
     static volatile long diagnosticsWall;
 
@@ -168,6 +170,7 @@ final class ChargeRecorder {
             }
             double kwh = inferred ? Double.NaN : ChargeDetection.field(c, 4);
             double power = inflow ? -signedPower : inferred ? Double.NaN : ChargeDetection.field(c, 3);
+            livePowerKw = !Double.isNaN(power) && power > 0 ? power : Double.NaN;
             if (!Double.isNaN(kwh) && (Double.isNaN(cur.kwhSignal) || kwh > cur.kwhSignal)) cur.kwhSignal = kwh;
             if (!Double.isNaN(power) && power > 0
                     && (Double.isNaN(cur.maxPowerKw) || power > cur.maxPowerKw)) cur.maxPowerKw = power;
@@ -183,6 +186,7 @@ final class ChargeRecorder {
                     + (bms == BMS_PAUSED ? L.t(" - paused") : "");
         } else {
             status = "";
+            livePowerKw = Double.NaN;
             if (known) sawIdleBefore = true;
             if (cur != null) {
                 if (ChargeDetection.moving(speed)) {

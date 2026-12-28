@@ -676,3 +676,95 @@ Copy name	คัดลอกชื่อ
 Copy password	คัดลอกรหัส
 The car sets the hotspot name and password, so they can't be changed here.	ระบบรถเป็นคนกำหนดชื่อและรหัสผ่าน จึงเปลี่ยนจากที่นี่ไม่ได้
 1. Wi-Fi > (i) > Configure Proxy > Manual  2. %s  3. Save. Phone may still show "No Internet" because checks ignore proxies.	1. Wi-Fi > (i) > กำหนดค่าพร็อกซี > กำหนดเอง  2. %s  3. บันทึก (มือถืออาจยังขึ้น "ไม่มีอินเทอร์เน็ต" เพราะระบบเช็กไม่ผ่านพร็อกซี)
+
+Float	หน้าต่างลอย
+Floating telemetry	หน้าต่างข้อมูลลอย
+EV Telemetry	ข้อมูลรถแบบเรียลไทม์
+Show live battery temperature, power and consumption over other apps.	แสดงอุณหภูมิแบตเตอรี่ กำลังไฟ และอัตราสิ้นเปลืองลอยทับแอปอื่น
+Active — shown over other apps	เปิดใช้งาน — แสดงเมื่อสลับไปแอปอื่น
+Allow drawing over other apps so the floating telemetry window can appear.	อนุญาตการแสดงทับแอปอื่นเพื่อให้หน้าต่างข้อมูลลอยทำงานได้
+Displayed metrics	ข้อมูลที่แสดงบนหน้าต่างลอย
+Customize	ปรับแต่ง
+Layout, size & opacity	รูปแบบ ขนาด และความโปร่งใส
+Layout	รูปแบบการวาง
+Horizontal (over map)	แนวนอน (ทับแผนที่)
+Vertical (side dock)	แนวตั้ง (วางข้างจอ)
+Color theme	จานสีหน้าต่างลอย
+Surface palette	สีพื้นหลังหน้าต่าง
+Accent color	สีเน้นสถานะ
+Auto (Day/Night)	อัตโนมัติ (กลางวัน/กลางคืน)
+Midnight Navy	ดำ-น้ำเงินเข้ม
+Pearl Grey	เทา-ขาว (กลางวัน)
+Graphite Matte	เทากราไฟต์
+Pure Black	ดำสนิท
+Warm Amber	อำพันค็อกพิต
+Auto	อัตโนมัติ
+Navy	น้ำเงิน
+Grey	เทา-ขาว
+Matte	กราไฟต์
+Black	ดำ
+Amber	อำพัน
+Steel Blue	ฟ้าเหล็ก
+Sage	เขียวหม่น
+Silver	เงินเทา
+Brick Red	แดงอิฐ
+Hide inside EV TripLog	ซ่อนเมื่ออยู่ในแอป EV TripLog
+Automatically hides while viewing EV TripLog and reappears over other apps.	ซ่อนหน้าต่างลอยอัตโนมัติขณะเปิดดู EV TripLog และกลับมาแสดงเมื่อสลับไปแอปอื่น
+Choose 1 to 6 metrics for the floating capsule. Use arrows to set display order.	เลือกข้อมูล 1 ถึง 6 รายการสำหรับแถบลอย ใช้ลูกศรเพื่อจัดลำดับการแสดงผล
+%1$d / %2$d selected	เลือกแล้ว %1$d / %2$d รายการ
+Keep at least 1 metric	ต้องเลือกข้อมูลอย่างน้อย 1 รายการ
+Maximum 6 metrics on the capsule	เลือกแสดงบนแถบลอยได้สูงสุด 6 รายการ
+Done	เสร็จสิ้น
+Window size	ขนาดหน้าต่าง
+Compact	กะทัดรัด
+Standard	มาตรฐาน
+Large	ใหญ่
+Opacity	ความโปร่งใส
+Reset position	รีเซ็ตตำแหน่ง
+Window position reset	รีเซ็ตตำแหน่งหน้าต่างแล้ว
+Floating telemetry on	เปิดหน้าต่างข้อมูลลอยแล้ว
+Floating telemetry on — appears over other apps	เปิดหน้าต่างข้อมูลลอยแล้ว — จะแสดงเมื่อสลับไปแอปอื่น
+Floating telemetry off	ปิดหน้าต่างข้อมูลลอยแล้ว
+Collapse	ย่อหน้าต่าง
+Capsule metrics	ข้อมูลบนแถบลอย
+More options in Tweaks	ตั้งค่าเพิ่มเติมในเครื่องมือเพิ่มเติม
+Open app	เปิดแอป
+Waiting	รอข้อมูล
+Now	ขณะขับ
+Battery temp	อุณหภูมิแบตเตอรี่
+Battery temp (min/max)	อุณหภูมิแบต (ต่ำสุด/สูงสุด)
+Motor power	กำลังไฟมอเตอร์
+Avg. consumption	อัตราสิ้นเปลืองเฉลี่ย
+Live consumption	อัตรากินไฟขณะขับ
+Battery level	ระดับแบตเตอรี่
+Cell voltage	แรงดันเซลล์แบต
+Pack voltage	แรงดันแบต / ชาร์จ
+Front motor RPM	รอบมอเตอร์หน้า
+BAT TEMP	อุณหภูมิแบต
+POWER	กำลังไฟ
+AVG	เฉลี่ย
+NOW	ขณะขับ
+BAT	แบต
+RANGE	ระยะวิ่ง
+SPEED	ความเร็ว
+CELL	เซลล์แบต
+VOLT	แรงดัน
+RPM	รอบมอเตอร์
+TRIP	ทริป
+Shows a draggable floating HUD with customizable live vehicle metrics (battery temperature, motor power, consumption, battery level, cell voltage, speed, and trip stats) over other apps. Tap the capsule to expand full details and quick customization. Always hides when the screen turns off. Automatic hiding for reverse gear and turn-signal cameras requires the Vehicle data link to be turned on in Setting.	แสดงหน้าต่างข้อมูลรถแบบลอยที่ลากย้ายตำแหน่งและปรับแต่งข้อมูลได้เอง (อุณหภูมิแบต กำลังไฟมอเตอร์ อัตราสิ้นเปลือง ระดับแบต แรงดันเซลล์ ความเร็ว และข้อมูลทริป) ทับแอปอื่น แตะแถบลอยเพื่อขยายดูข้อมูลครบทุกตัวและปรับแต่งได้ทันที ซ่อนอัตโนมัติเสมอเมื่อดับหน้าจอ ส่วนการซ่อนอัตโนมัติเมื่อเข้าเกียร์ถอยหรือเปิดกล้องไฟเลี้ยวต้องเปิดการเชื่อมต่อข้อมูลรถในตั้งค่า
+Showing now — camera auto-hide needs Vehicle data link	กำลังแสดงอยู่ — ซ่อนเมื่อเปิดกล้องต้องเปิดการเชื่อมต่อข้อมูลรถ
+Active over other apps — camera auto-hide needs Vehicle data link	เปิดใช้งานทับแอปอื่น — ซ่อนเมื่อเปิดกล้องต้องเปิดการเชื่อมต่อข้อมูลรถ
+Ready — camera auto-hide needs Vehicle data link	พร้อมใช้งาน — ซ่อนเมื่อเปิดกล้องต้องเปิดการเชื่อมต่อข้อมูลรถ
+Hidden for camera safety	ซ่อนชั่วคราวเพื่อความปลอดภัยของกล้อง
+Showing now — waiting for gear/camera link	กำลังแสดงอยู่ — รอเชื่อมต่อสัญญาณเกียร์/กล้อง
+Active over other apps — waiting for gear/camera link	เปิดใช้งานทับแอปอื่น — รอเชื่อมต่อสัญญาณเกียร์/กล้อง
+Ready — waiting for gear/camera link	พร้อมใช้งาน — รอเชื่อมต่อสัญญาณเกียร์/กล้อง
+Floating telemetry on over other apps (turn on Vehicle data link for camera auto-hide)	เปิดหน้าต่างข้อมูลลอยทับแอปอื่นแล้ว (เปิดการเชื่อมต่อข้อมูลรถเพื่อให้ซ่อนอัตโนมัติเมื่อเปิดกล้อง)
+Floating telemetry on (turn on Vehicle data link for camera auto-hide)	เปิดหน้าต่างข้อมูลลอยแล้ว (เปิดการเชื่อมต่อข้อมูลรถเพื่อให้ซ่อนอัตโนมัติเมื่อเปิดกล้อง)
+Metrics	ข้อมูล
+Theme	ธีมสี
+Size	ขนาด
+Drag or tap 2 items to reorder	ลากหรือแตะ 2 ช่องเพื่อสลับลำดับ
+Tap another item to swap or use arrows	แตะอีกช่องเพื่อสลับ หรือใช้ลูกศร
+Remove	นำออก
+Live preview	ตัวอย่างจริง

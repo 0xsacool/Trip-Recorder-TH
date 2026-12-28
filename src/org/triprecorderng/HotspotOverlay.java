@@ -166,8 +166,9 @@ final class HotspotOverlay {
         shownMotion = motion;
         boolean permitted = Settings.canDrawOverlays(app);
         boolean suppressed = !isScreenInteractive(app)
-                || BlindSpot.state() == BlindSpot.SHOWING
-                || Hotspot.isReverseGear();
+                || BlindSpot.isSuppressingOverlays()
+                || Hotspot.isReverseGear()
+                || Hotspot.isOemTurnCameraActive();
         boolean want = lastSnap.enabled && Prefs.hotspotFloating(app) && permitted && !suppressed;
         if (!want) {
             if (!permitted || suppressed || motion == SharedMotionController.Mode.OFF) {

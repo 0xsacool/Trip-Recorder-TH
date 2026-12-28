@@ -577,6 +577,123 @@ final class Prefs {
         sp(c).edit().putInt("hotspot_float_x", x).putInt("hotspot_float_y", y).apply();
     }
 
+    /** Whether the floating live telemetry overlay is enabled. Off by default (opt-in). */
+    static boolean telemetryFloating(Context c) {
+        return sp(c).getBoolean("telemetry_floating", false);
+    }
+
+    static void setTelemetryFloating(Context c, boolean on) {
+        sp(c).edit().putBoolean("telemetry_floating", on).apply();
+    }
+
+    /** Whether the floating telemetry window hides automatically while EV TripLog is in the foreground. On by default. */
+    static boolean telemetryAutoHideInApp(Context c) {
+        return sp(c).getBoolean("telemetry_auto_hide_app", true);
+    }
+
+    static void setTelemetryAutoHideInApp(Context c, boolean hide) {
+        sp(c).edit().putBoolean("telemetry_auto_hide_app", hide).apply();
+    }
+
+    /** User-chosen metrics shown on the collapsed telemetry capsule (1..6, ordered). */
+    static java.util.List<TelemetryOverlayModel.Metric> telemetryMetrics(Context c) {
+        return TelemetryOverlayModel.parseMetrics(sp(c).getString("telemetry_float_metrics", ""));
+    }
+
+    static void setTelemetryMetrics(Context c, java.util.List<TelemetryOverlayModel.Metric> metrics) {
+        sp(c).edit().putString("telemetry_float_metrics", TelemetryOverlayModel.serializeMetrics(metrics)).apply();
+    }
+
+    /** Background opacity percent (55..100) for the floating telemetry window. */
+    static int telemetryOpacity(Context c) {
+        return TelemetryOverlayModel.clampOpacity(
+                sp(c).getInt("telemetry_float_opacity", TelemetryOverlayModel.DEFAULT_OPACITY));
+    }
+
+    static void setTelemetryOpacity(Context c, int pct) {
+        sp(c).edit().putInt("telemetry_float_opacity", TelemetryOverlayModel.clampOpacity(pct)).apply();
+    }
+
+    /** Display size preset for the floating telemetry window (0 compact, 1 standard, 2 large). */
+    static int telemetrySize(Context c) {
+        return TelemetryOverlayModel.normalizeSize(
+                sp(c).getInt("telemetry_float_size", TelemetryOverlayModel.SIZE_STANDARD));
+    }
+
+    static void setTelemetrySize(Context c, int size) {
+        int clean = TelemetryOverlayModel.normalizeSize(size);
+        sp(c).edit()
+                .putInt("telemetry_float_size", clean)
+                .putInt("telemetry_float_size_pct", TelemetryOverlayModel.sizePctFromLegacy(clean))
+                .apply();
+    }
+
+    /** Continuous display size percentage (75..140, default 100); migrates seamlessly from legacy presets. */
+    static int telemetrySizePct(Context c) {
+        SharedPreferences p = sp(c);
+        if (!p.contains("telemetry_float_size_pct")) {
+            return TelemetryOverlayModel.sizePctFromLegacy(telemetrySize(c));
+        }
+        return TelemetryOverlayModel.clampSizePct(
+                p.getInt("telemetry_float_size_pct", TelemetryOverlayModel.DEFAULT_SIZE_PCT));
+    }
+
+    static void setTelemetrySizePct(Context c, int pct) {
+        int clean = TelemetryOverlayModel.clampSizePct(pct);
+        int legacy = clean <= 92 ? TelemetryOverlayModel.SIZE_COMPACT
+                : clean >= 112 ? TelemetryOverlayModel.SIZE_LARGE
+                : TelemetryOverlayModel.SIZE_STANDARD;
+        sp(c).edit()
+                .putInt("telemetry_float_size_pct", clean)
+                .putInt("telemetry_float_size", legacy)
+                .apply();
+    }
+
+    /** Capsule orientation: horizontal bar (over maps) or vertical column (docked along screen edge). */
+    static int telemetryLayout(Context c) {
+        return TelemetryOverlayModel.normalizeLayout(
+                sp(c).getInt("telemetry_float_layout", TelemetryOverlayModel.LAYOUT_HORIZONTAL));
+    }
+
+    static void setTelemetryLayout(Context c, int layout) {
+        sp(c).edit().putInt("telemetry_float_layout", TelemetryOverlayModel.normalizeLayout(layout)).apply();
+    }
+
+    /** Surface color palette preset for the floating telemetry window (default: OEM_AUTO). */
+    static TelemetryOverlayModel.ColorPreset telemetryPalette(Context c) {
+        return TelemetryOverlayModel.ColorPreset.parse(sp(c).getString("telemetry_float_palette", "OEM_AUTO"));
+    }
+
+    static void setTelemetryPalette(Context c, TelemetryOverlayModel.ColorPreset preset) {
+        TelemetryOverlayModel.ColorPreset clean = preset == null ? TelemetryOverlayModel.ColorPreset.OEM_AUTO : preset;
+        sp(c).edit().putString("telemetry_float_palette", clean.name()).apply();
+    }
+
+    /** Accent color swatch for status dot, active controls, and sparkline (default: AUTO). */
+    static TelemetryOverlayModel.AccentPreset telemetryAccent(Context c) {
+        return TelemetryOverlayModel.AccentPreset.parse(sp(c).getString("telemetry_float_accent", "AUTO"));
+    }
+
+    static void setTelemetryAccent(Context c, TelemetryOverlayModel.AccentPreset accent) {
+        TelemetryOverlayModel.AccentPreset clean = accent == null ? TelemetryOverlayModel.AccentPreset.AUTO : accent;
+        sp(c).edit().putString("telemetry_float_accent", clean.name()).apply();
+    }
+
+    /** Where the floating telemetry window was last dragged on screen, as {x, y} in px, or null. */
+    static int[] telemetryFloatPlace(Context c) {
+        SharedPreferences p = sp(c);
+        if (!p.contains("telemetry_float_x")) return null;
+        return new int[]{p.getInt("telemetry_float_x", 0), p.getInt("telemetry_float_y", 0)};
+    }
+
+    static void setTelemetryFloatPlace(Context c, int x, int y) {
+        sp(c).edit().putInt("telemetry_float_x", x).putInt("telemetry_float_y", y).apply();
+    }
+
+    static void clearTelemetryFloatPlace(Context c) {
+        sp(c).edit().remove("telemetry_float_x").remove("telemetry_float_y").apply();
+    }
+
     /** Whether the modem is rebooted by itself when both mobile connections are down with no signal. Off by default. */
     static boolean autoModemReboot(Context c) {
         return sp(c).getBoolean("auto_modem_reboot", false);

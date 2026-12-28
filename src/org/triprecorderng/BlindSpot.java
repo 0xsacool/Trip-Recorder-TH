@@ -49,7 +49,7 @@ final class BlindSpot {
     /** The whole rectangle, for the picture shown while parked. */
     private static final int BOX_X = 36, BOX_Y = 208, BOX_W = 686, BOX_H = 386;
 
-    private static BlindSpot current;
+    private static volatile BlindSpot current;
     private static volatile int state = OFF;
     // test hook: act as if this side's signal were on until then
     private static volatile int forcedSide;
@@ -63,6 +63,7 @@ final class BlindSpot {
     private final HelperLink link;
     private final SideCamera camera = new SideCamera();
     private volatile boolean running;
+    private volatile boolean suppressingOverlays;
     private Thread watcher;
     // the signal now, what is on screen, and when the signal went off
     private int shownSide;
@@ -90,20 +91,29 @@ final class BlindSpot {
             current = new BlindSpot(ctx);
             current.start();
         } else if (!want && current != null) {
-            current.stop();
+            BlindSpot prev = current;
             current = null;
             state = OFF;
+            prev.stop();
+            Hotspot.syncOverlay();
         }
     }
 
     static synchronized void shutdown() {
-        if (current != null) current.stop();
+        BlindSpot prev = current;
         current = null;
         state = OFF;
+        if (prev != null) prev.stop();
     }
 
     static int state() {
         return state;
+    }
+
+    /** True while the active blind-spot watcher is suppressing overlays (our camera or OEM full-screen). */
+    static boolean isSuppressingOverlays() {
+        BlindSpot b = current;
+        return b != null && b.running && b.suppressingOverlays;
     }
 
     /** Test hook ("adb shell am start ... --es blind_test left --ei blind_secs 20"): acts as if that signal were on. */
@@ -136,12 +146,14 @@ final class BlindSpot {
 
     private void stop() {
         running = false;
+        suppressingOverlays = false;
         final boolean cluster = onCluster;
         ui.post(new Runnable() {
             @Override public void run() {
                 camera.hide();
             }
         });
+        TelemetryOverlay.sync(ctx);
         // stop() is called from a click and from the service's onDestroy, both on the main thread, where the helper
         // cannot be talked to (a network call there is refused): the flag is switched off and the link closed elsewhere
         Thread t = new Thread(new Runnable() {
@@ -169,6 +181,7 @@ final class BlindSpot {
                     continue;
                 }
                 int t = link.turn();
+                if (!running || current != this) return;
                 if (t != lastRaw) {
                     lastRaw = t;
                     Diag.log("blind-spot: turn signal reads " + t + " (" + link.lastReply() + ")");
@@ -273,6 +286,7 @@ final class BlindSpot {
     }
 
     private void show(int side) throws InterruptedException {
+        if (!running || current != this) return;
         shownSide = side;
         flagCheckedAt = SystemClock.elapsedRealtime();
         onCluster = side == SideCamera.LEFT && Prefs.blindSpotCluster(ctx);
@@ -284,6 +298,11 @@ final class BlindSpot {
         final int setting = imageSetting;
         final boolean carWindow = gear == 4 && (setting == ImageSetting.WINDOW_ON_CLUSTER || setting == ImageSetting.UNKNOWN);
         final boolean wholeBox = !carWindow;
+        // Suppress floating overlays before any early return (including the OEM full-screen camera view)
+        if (!running || current != this) return;
+        suppressingOverlays = true;
+        HotspotOverlay.preemptForSafety();
+        TelemetryOverlay.preemptForSafety();
         // set to a full-screen image, the car fills the centre screen with this very picture: ours stays away from it
         final double speed = RecorderService.live.speed;
         if (!cluster && gear == 4 && setting == ImageSetting.FULL_SCREEN && !(speed > CAR_FULL_SCREEN_KMH)) {
@@ -295,7 +314,6 @@ final class BlindSpot {
         if (cluster) Diag.log("blind-spot: gear " + gear + ", the car's setting: " + ImageSetting.describe(setting) + " -> "
                 + (wholeBox ? "whole rectangle" : "right third beside the car's own window"));
         state = SHOWING;
-        HotspotOverlay.preemptForSafety();
         final int s = side;
         ui.post(new Runnable() {
             @Override public void run() {
@@ -308,8 +326,10 @@ final class BlindSpot {
         boolean cluster = onCluster;
         shownSide = 0;
         onCluster = false;
-        state = READY;
+        suppressingOverlays = false;
+        if (running && current == this) state = READY;
         Hotspot.syncOverlay();
+        TelemetryOverlay.sync(ctx);
         ui.post(new Runnable() {
             @Override public void run() {
                 camera.hide();
@@ -320,7 +340,7 @@ final class BlindSpot {
 
     // ---- the window (main thread) ---------------------------------------------------------------
     private void place(int side, int view, boolean cluster, boolean wholeBox) {
-        if (dismissed) return;
+        if (dismissed || !running || current != this) return;
         double aspect = view == SideCamera.VIEW_SIDE ? SideCamera.SIDE_ASPECT : SideCamera.FISHEYE_ASPECT;
         try {
             if (cluster) {
@@ -361,7 +381,11 @@ final class BlindSpot {
             camera.show(ctx, side, view, x, y, w, h, true, new SideCamera.Listener() {
                 @Override public void onTap() {
                     dismissed = true;
+                    suppressingOverlays = false;
+                    if (running && current == BlindSpot.this) state = READY;
                     camera.hide();
+                    Hotspot.syncOverlay();
+                    TelemetryOverlay.sync(ctx);
                 }
 
                 @Override public void onMoved(int px, int py) {

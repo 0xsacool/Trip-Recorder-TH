@@ -36,14 +36,21 @@ final class RangeEstimate {
         return km >= 10 && count >= 2 ? kwh / km * 100.0 : Double.NaN;
     }
 
-    static Result calculate(boolean dynamic, double soc, double epaKm, double capacity, List<Trip> history) {
+    static Result calculateWithConsumption(boolean dynamic, double soc, double epaKm,
+                                           double capacity, double per100) {
         if (!valid(soc) || soc < 0 || soc > 100) return new Result(Double.NaN, dynamic ? DYNAMIC : EPA);
-        if (dynamic && valid(capacity) && capacity >= 10 && capacity <= 150) {
-            double per100 = consumption(history);
-            if (valid(per100)) return new Result(capacity * soc / per100, DYNAMIC);
+        if (dynamic && valid(capacity) && capacity >= 10 && capacity <= 150 && valid(per100)) {
+            return new Result(capacity * soc / per100, DYNAMIC);
         }
         return new Result(validReference(epaKm) ? epaKm * soc / 100.0 : Double.NaN,
                 dynamic ? EPA + " (fallback)" : EPA);
+    }
+
+    static Result calculate(boolean dynamic, double soc, double epaKm, double capacity, List<Trip> history) {
+        double per100 = dynamic && valid(soc) && soc >= 0 && soc <= 100
+                && valid(capacity) && capacity >= 10 && capacity <= 150
+                ? consumption(history) : Double.NaN;
+        return calculateWithConsumption(dynamic, soc, epaKm, capacity, per100);
     }
 }
 

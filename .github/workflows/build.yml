@@ -159,6 +159,12 @@ jobs:
           javac -encoding UTF-8 -d "$RUNNER_TEMP/hotspot-test" src/org/triprecorderng/QrCode.java src/org/triprecorderng/HotspotStats.java src/org/triprecorderng/RelayLogic.java tools/HotspotTest.java
           java -cp "$RUNNER_TEMP/hotspot-test" org.triprecorderng.HotspotTest
 
+      - name: Test floating telemetry overlay model
+        run: |
+          mkdir -p "$RUNNER_TEMP/telemetry-overlay-test"
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/telemetry-overlay-test" src/org/triprecorderng/TelemetryOverlayModel.java tools/TelemetryOverlayTest.java
+          java -cp "$RUNNER_TEMP/telemetry-overlay-test" org.triprecorderng.TelemetryOverlayTest
+
       - name: Build
         id: build
         env:

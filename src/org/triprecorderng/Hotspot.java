@@ -113,13 +113,37 @@ final class Hotspot {
     private static volatile int detectedOpen = -1; // -1 unknown, 0 WPA, 1 open
     private static volatile long sessionStartedAtMs;
     private static volatile long lastPageBoostMs;
+    private static final Object SAFETY_LOCK = new Object();
+    private static final Object SAFETY_WAIT = new Object();
     private static volatile boolean reverseGear;
+    private static int lastKnownGear = -1;
+    private static long lastGearReadMs;
+    private static TelemetryOverlayModel.OemCameraState oemCamState = TelemetryOverlayModel.OemCameraState.IDLE;
+    private static int oemImageSetting = ImageSetting.UNKNOWN;
+    private static long oemImageSettingReadAtMs;
+    private static long imageSettingInvalidateAtMs;
+    private static boolean askingImageSetting;
+    private static boolean imageSettingReaskNeeded;
+    private static long imageSettingAskedAt;
+    private static final long GEAR_FRESH_MS = 10_000L;
+    private static final long SAFETY_POLL_MS = 150L;
+    private static final long SAFETY_IDLE_MS = 1000L;
+    private static final long SAFETY_RETRY_MS = 1000L;
+    private static final long OEM_CAMERA_HOLD_MS = 2200L;
+    private static final long OEM_HISTORY_MAX_GAP_MS = 1500L;
+    private static final long IMAGE_SETTING_RISING_FRESH_MS = 1000L;
+    private static final long IMAGE_SETTING_REFRESH_MS = 15_000L;
+    private static final long IMAGE_SETTING_STALE_MS = 20_000L;
 
     private static Thread watcher;
+    private static Thread safetyWatcher;
     private static volatile boolean watcherRunning;
     private static volatile int serviceGen;
     private static Context appCtx;
     private static BroadcastReceiver screenReceiver;
+    private static Object directGearbox;
+    private static Method directGearMethod;
+    private static boolean directGearUnavailable;
 
     private interface WorkerTask {
         void run(Context ctx, HelperLink link, int myGen);
@@ -129,6 +153,154 @@ final class Hotspot {
 
     static boolean isReverseGear() {
         return reverseGear;
+    }
+
+    /** True when the safety watcher currently has a fresh live gear reading (from helper or direct BYD API). */
+    static boolean isGearSensorLive() {
+        int g;
+        long ts;
+        synchronized (SAFETY_LOCK) {
+            g = lastKnownGear;
+            ts = lastGearReadMs;
+        }
+        long now = SystemClock.elapsedRealtime();
+        return g > 0 && ts > 0L && now >= ts && (now - ts) <= GEAR_FRESH_MS;
+    }
+
+    /** Read-only direct BYD framework gear fallback when the ADB shell helper is not connected. */
+    private static int readDirectGear(Context ctx) {
+        if (directGearUnavailable || ctx == null) return -1;
+        try {
+            if (directGearbox == null || directGearMethod == null) {
+                HiddenApi.exempt();
+                Class<?> cls = Class.forName("android.hardware.bydauto.gearbox.BYDAutoGearboxDevice");
+                Object dev = cls.getMethod("getInstance", Context.class).invoke(null, ctx.getApplicationContext());
+                if (dev == null) {
+                    directGearUnavailable = true;
+                    return -1;
+                }
+                Method m = dev.getClass().getMethod("getGearboxAutoModeType");
+                directGearbox = dev;
+                directGearMethod = m;
+            }
+            Object r = directGearMethod.invoke(directGearbox);
+            return r instanceof Number ? ((Number) r).intValue() : -1;
+        } catch (Throwable ignored) {
+            directGearUnavailable = true;
+            directGearbox = null;
+            directGearMethod = null;
+            return -1;
+        }
+    }
+
+    /** True while BYD's OEM turn-signal camera may be active on the centre screen (including 2 s falling-edge hold). */
+    static boolean isOemTurnCameraActive() {
+        TelemetryOverlayModel.OemCameraState s;
+        synchronized (SAFETY_LOCK) {
+            s = oemCamState;
+        }
+        return s.isSuppressed(SystemClock.elapsedRealtime());
+    }
+
+    private static void invalidateGearCache(boolean preserveReverse) {
+        synchronized (SAFETY_LOCK) {
+            if (!preserveReverse || lastKnownGear != 2) lastKnownGear = -1;
+            lastGearReadMs = 0L;
+            oemCamState = new TelemetryOverlayModel.OemCameraState(
+                    oemCamState.confirmedActive, oemCamState.provisionalActive,
+                    oemCamState.provisionalLowSpeedSeen, oemCamState.holdUntilMs,
+                    false, 0L, false, 0L, oemCamState.prevSignalOn);
+        }
+    }
+
+    private static void wakeSafetyLoop() {
+        synchronized (SAFETY_WAIT) {
+            SAFETY_WAIT.notifyAll();
+        }
+    }
+
+    /** Fast-path safety watcher startup for Floating Telemetry on cold boot (even when hotspot auto-start is off). */
+    static void ensureSafetyWatcher(Context ctx) {
+        if (ctx == null || watcherRunning || !RecorderService.live.running) return;
+        ensureWatcher(ctx);
+    }
+
+    /** Refreshes BYD's read-only "Triggered by Turn Signal" Image app setting off the safety watcher thread. */
+    private static void askImageSettingAsync(Context ctx, final int expectedGen, boolean force) {
+        long now = SystemClock.elapsedRealtime();
+        synchronized (SAFETY_LOCK) {
+            if (expectedGen != serviceGen) return;
+            if (askingImageSetting) {
+                if (force) imageSettingReaskNeeded = true;
+                return;
+            }
+            if (!force && imageSettingAskedAt > 0L && now - imageSettingAskedAt < IMAGE_SETTING_REFRESH_MS) {
+                return;
+            }
+            imageSettingAskedAt = now;
+            askingImageSetting = true;
+            imageSettingReaskNeeded = false;
+        }
+        final Context app = ctx.getApplicationContext();
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    while (true) {
+                        long reqStart = SystemClock.elapsedRealtime();
+                        int v = ImageSetting.read(app, 1500);
+                        long reqEnd = SystemClock.elapsedRealtime();
+                        int prev;
+                        boolean applied = false;
+                        boolean again = false;
+                        synchronized (SAFETY_LOCK) {
+                            prev = oemImageSetting;
+                            if (expectedGen == serviceGen && reqStart >= imageSettingInvalidateAtMs) {
+                                oemImageSetting = v;
+                                oemImageSettingReadAtMs = v != ImageSetting.UNKNOWN ? reqEnd : 0L;
+                                applied = true;
+                            }
+                            if (expectedGen == serviceGen && imageSettingReaskNeeded) {
+                                imageSettingReaskNeeded = false;
+                                imageSettingAskedAt = reqEnd;
+                                again = true;
+                            } else {
+                                askingImageSetting = false;
+                            }
+                        }
+                        if (applied) {
+                            if (v != prev) {
+                                Diag.log("overlay safety: car turn-signal view = " + ImageSetting.describe(v));
+                            }
+                            wakeSafetyLoop();
+                        }
+                        if (!again) return;
+                    }
+                } finally {
+                    synchronized (SAFETY_LOCK) {
+                        askingImageSetting = false;
+                        imageSettingReaskNeeded = false;
+                    }
+                }
+            }
+        }, "overlay-image-setting");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Called when Floating Telemetry is toggled: clears cached safe gear if no overlay remains watched, wakes watcher on enable. */
+    static void onTelemetryToggleChanged(Context ctx, boolean enabled) {
+        if (!enabled) {
+            boolean hotspotWatching = ctx != null
+                    && (current.enabled || targetState == 1) && Prefs.hotspotFloating(ctx);
+            if (!hotspotWatching) {
+                invalidateGearCache(true);
+            }
+            wakeSafetyLoop();
+            return;
+        }
+        if (ctx == null || !RecorderService.live.running) return;
+        if (!watcherRunning) ensureWatcher(ctx);
+        wakeSafetyLoop();
     }
 
     static Snapshot snapshot() {
@@ -175,8 +347,11 @@ final class Hotspot {
             dataCapLoaded = true;
         }
         if (watcherRunning) return;
-        final int myGen = ++serviceGen;
-        watcherRunning = true;
+        final int myGen;
+        synchronized (SAFETY_LOCK) {
+            myGen = ++serviceGen;
+            watcherRunning = true;
+        }
         workQueue.clear();
         registerScreenReceiver(appCtx);
         watcher = new Thread(new Runnable() {
@@ -186,18 +361,40 @@ final class Hotspot {
         }, "hotspot-watch");
         watcher.setDaemon(true);
         watcher.start();
+        safetyWatcher = new Thread(new Runnable() {
+            @Override public void run() {
+                safetyLoop(myGen);
+            }
+        }, "overlay-safety");
+        safetyWatcher.setDaemon(true);
+        safetyWatcher.start();
     }
 
     static synchronized void shutdown() {
-        serviceGen++;
-        watcherRunning = false;
-        reverseGear = false;
+        synchronized (SAFETY_LOCK) {
+            serviceGen++;
+            watcherRunning = false;
+            reverseGear = false;
+            lastKnownGear = -1;
+            lastGearReadMs = 0L;
+            oemCamState = TelemetryOverlayModel.OemCameraState.IDLE;
+            oemImageSetting = ImageSetting.UNKNOWN;
+            oemImageSettingReadAtMs = 0L;
+            imageSettingInvalidateAtMs = 0L;
+            imageSettingAskedAt = 0L;
+            imageSettingReaskNeeded = false;
+        }
+        wakeSafetyLoop();
         workQueue.clear();
         CellularRelay.stop();
         unregisterScreenReceiver();
         if (watcher != null) {
             watcher.interrupt();
             watcher = null;
+        }
+        if (safetyWatcher != null) {
+            safetyWatcher.interrupt();
+            safetyWatcher = null;
         }
         synchronized (STATE_LOCK) {
             if (appCtx != null && dataCapLoaded) {
@@ -226,8 +423,10 @@ final class Hotspot {
                 String action = intent.getAction();
                 if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                     HotspotOverlay.preemptForSafety();
+                    TelemetryOverlay.preemptForSafety();
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                     syncOverlay();
+                    TelemetryOverlay.sync(context);
                 }
             }
         };
@@ -360,6 +559,7 @@ final class Hotspot {
             targetState = on ? 1 : 0;
             myGen = serviceGen;
         }
+        if (on) wakeSafetyLoop();
         workQueue.offer(new WorkerTask() {
             @Override public void run(Context wCtx, HelperLink link, int activeGen) {
                 if (myGen != activeGen || myGen != serviceGen) return;
@@ -589,7 +789,6 @@ final class Hotspot {
                     } else if (link != null) {
                         link.close();
                         link = null;
-                        reverseGear = false;
                     }
 
                     // Drain any queued toggle/save operations first on this same thread
@@ -620,6 +819,176 @@ final class Hotspot {
             }
         }
         if (link != null) link.close();
+    }
+
+    /**
+     * Dedicated fast safety watcher (150 ms) with its own HelperLink socket, fully decoupled from
+     * Hotspot telemetry polling and 20-25 s blocking Hotspot shell/tethering operations.
+     */
+    private static void safetyLoop(int myGen) {
+        HelperLink safetyLink = null;
+        try {
+            while (watcherRunning && myGen == serviceGen) {
+                Context ctx = appCtx;
+                boolean watchOverlays = ctx != null
+                        && (((current.enabled || targetState == 1) && Prefs.hotspotFloating(ctx))
+                                || Prefs.telemetryFloating(ctx));
+                boolean linkEnabled = ctx != null && Prefs.linkEnabled(ctx);
+
+                if (!watchOverlays || !linkEnabled) {
+                    if (safetyLink != null) {
+                        safetyLink.close();
+                        safetyLink = null;
+                    }
+                    long nowMono = SystemClock.elapsedRealtime();
+                    boolean wasSuppressed = false;
+                    synchronized (SAFETY_LOCK) {
+                        if (myGen != serviceGen) break;
+                        boolean wasUnsafe = TelemetryOverlayModel.isGearUnsafeForOverlay(
+                                linkEnabled, lastKnownGear, lastGearReadMs, nowMono, GEAR_FRESH_MS);
+                        wasSuppressed = reverseGear || wasUnsafe || oemCamState.hasHoldOrActive();
+                        reverseGear = false;
+                        lastKnownGear = -1;
+                        lastGearReadMs = 0L;
+                        // Preserve any outstanding post-camera hold while link stays enabled so
+                        // toggling overlays off and back on during the 2.2 s hold stays suppressed.
+                        oemCamState = oemCamState.clearWatching(nowMono, linkEnabled, OEM_CAMERA_HOLD_MS);
+                    }
+                    if (wasSuppressed && ctx != null && myGen == serviceGen) {
+                        if (Prefs.telemetryFloating(ctx) || TelemetryOverlay.isShowing()) {
+                            TelemetryOverlay.sync(ctx);
+                        }
+                        if (current.enabled && Prefs.hotspotFloating(ctx)) {
+                            syncOverlay();
+                        }
+                    }
+                    waitSafety(SAFETY_IDLE_MS);
+                    continue;
+                }
+
+                if (safetyLink == null) safetyLink = new HelperLink(ctx);
+                if (!safetyLink.connected()) {
+                    // Connect first; invoke HelperLauncher only when the helper itself is unavailable.
+                    if (!safetyLink.connect()) {
+                        HelperLauncher.ensureAsync(ctx, false);
+                    }
+                }
+
+                boolean linkConn = safetyLink.connected();
+                int turnSig = -1;
+                int gear = -1;
+                boolean readOk = false;
+                double liveSpd = Double.NaN;
+                long liveSpdMono = 0L;
+                if (linkConn) {
+                    turnSig = safetyLink.turn();
+                    if (turnSig >= 0) {
+                        readOk = true;
+                        gear = safetyLink.gear();
+                        RecorderService.Live liveSnap = RecorderService.live;
+                        String veh = liveSnap.vehicle;
+                        // Reject GPS-only speed for OEM camera gating: GpsVehicle accepts 4 s old fixes.
+                        if (liveSnap.running && veh != null && !"none".equals(veh) && !"GPS only".equals(veh)) {
+                            liveSpdMono = liveSnap.driveMono;
+                            liveSpd = liveSnap.speed;
+                        }
+                    } else {
+                        // HelperLink already closed the socket on I/O errors; leave healthy sockets open
+                        // when a vehicle simply returns an unreadable turn signal (e.g. "t1 nan -1 -1 <gear>").
+                        linkConn = safetyLink.connected();
+                        if (linkConn) gear = safetyLink.gear();
+                    }
+                }
+                if (gear <= 0) {
+                    gear = readDirectGear(ctx);
+                }
+                // Capture monotonic timestamp AFTER blocking helper I/O completes so hold/freshness windows stay full length.
+                long readMono = SystemClock.elapsedRealtime();
+
+                boolean wasReverse;
+                boolean nextReverse;
+                boolean wasOemSuppressed;
+                boolean nowOemCam;
+                boolean needSettingRefresh = false;
+                boolean forceSettingRefresh = false;
+                synchronized (SAFETY_LOCK) {
+                    if (myGen != serviceGen) break;
+                    wasReverse = reverseGear;
+                    TelemetryOverlayModel.OemCameraState prevCam = oemCamState;
+                    wasOemSuppressed = prevCam.hasHoldOrActive();
+
+                    if (gear > 0) {
+                        lastKnownGear = gear;
+                        lastGearReadMs = readMono;
+                    } else {
+                        if (lastKnownGear != 2) lastKnownGear = -1;
+                        lastGearReadMs = 0L;
+                    }
+
+                    int effectiveSetting = TelemetryOverlayModel.OEM_CAM_UNKNOWN;
+                    if (readOk) {
+                        boolean signalOn = turnSig == 2 || turnSig == 3 || turnSig == 4 || turnSig == 5;
+                        boolean signalRisingEdge = signalOn && !prevCam.prevSignalOn;
+                        if (signalRisingEdge
+                                && (oemImageSettingReadAtMs == 0L
+                                        || readMono < oemImageSettingReadAtMs
+                                        || readMono - oemImageSettingReadAtMs > IMAGE_SETTING_RISING_FRESH_MS)) {
+                            // Conservatively suppress provisionally while confirming live car setting on signal activation
+                            oemImageSettingReadAtMs = 0L;
+                            imageSettingInvalidateAtMs = readMono;
+                            needSettingRefresh = true;
+                            forceSettingRefresh = true;
+                        } else if (oemImageSettingReadAtMs == 0L
+                                || readMono < oemImageSettingReadAtMs
+                                || readMono - oemImageSettingReadAtMs >= IMAGE_SETTING_REFRESH_MS) {
+                            needSettingRefresh = true;
+                        }
+                        effectiveSetting = TelemetryOverlayModel.effectiveImageSetting(
+                                oemImageSetting, oemImageSettingReadAtMs, readMono, IMAGE_SETTING_STALE_MS);
+                    }
+
+                    TelemetryOverlayModel.OemCameraState nextCam = TelemetryOverlayModel.stepOemCamera(
+                            prevCam, readOk, effectiveSetting, turnSig, gear, liveSpd, liveSpdMono,
+                            readMono, OEM_CAMERA_HOLD_MS, OEM_HISTORY_MAX_GAP_MS);
+                    oemCamState = nextCam;
+
+                    nextReverse = TelemetryOverlayModel.nextReverseState(
+                            wasReverse, gear, gear > 0 || (linkConn && readOk), linkEnabled, watchOverlays);
+                    reverseGear = nextReverse;
+                    nowOemCam = nextCam.isSuppressed(readMono);
+                }
+
+                if (myGen != serviceGen) break;
+                if (needSettingRefresh) {
+                    askImageSettingAsync(ctx, myGen, forceSettingRefresh);
+                }
+                if (nextReverse || nowOemCam) {
+                    HotspotOverlay.preemptForSafety();
+                    TelemetryOverlay.preemptForSafety();
+                } else if (wasReverse || wasOemSuppressed) {
+                    if (Prefs.telemetryFloating(ctx) || TelemetryOverlay.isShowing()) {
+                        TelemetryOverlay.sync(ctx);
+                    }
+                    if (current.enabled && Prefs.hotspotFloating(ctx)) {
+                        syncOverlay();
+                    }
+                }
+
+                waitSafety(readOk || gear > 0 ? SAFETY_POLL_MS : SAFETY_RETRY_MS);
+            }
+        } catch (InterruptedException ignored) {
+            // shutdown
+        } catch (Throwable t) {
+            Diag.log("overlay safety watcher error: " + t.getClass().getSimpleName());
+        } finally {
+            if (safetyLink != null) safetyLink.close();
+        }
+    }
+
+    private static void waitSafety(long ms) throws InterruptedException {
+        synchronized (SAFETY_WAIT) {
+            SAFETY_WAIT.wait(ms);
+        }
     }
 
     private static void pollOnce(Context ctx, HelperLink link, int expectedGen) {
@@ -659,16 +1028,6 @@ final class Hotspot {
         // 2. Local fallbacks when helper did not supply AP state or SSID
         if (rawApState < 0) rawApState = HotspotTool.readApState(ctx);
         boolean apConfirmedOn = rawApState == HotspotTool.AP_STATE_ENABLED;
-
-        // Check Reverse gear when floating overlay is active and helper link is connected
-        if (apConfirmedOn && Prefs.hotspotFloating(ctx) && link != null && link.connected()) {
-            link.turn();
-            boolean inReverse = link.gear() == 2;
-            reverseGear = inReverse;
-            if (inReverse) HotspotOverlay.preemptForSafety();
-        } else {
-            reverseGear = false;
-        }
 
         if (apConfirmedOn && (iface.isEmpty() || ip.isEmpty())) {
             String[] localIf = findHotspotInterface();
@@ -823,6 +1182,7 @@ final class Hotspot {
         }
         // Sync relay socket & cellular NetworkCallback outside STATE_LOCK to avoid lock nesting
         Snapshot snap = current;
+        if (snap.enabled) wakeSafetyLoop();
         boolean wantRelay = !tripCutoff && apConfirmedOn && snap.enabled && Prefs.hotspotRelay(ctx);
         CellularRelay.sync(ctx, wantRelay, apConfirmedOn ? ip : "");
         syncOverlay();
@@ -831,6 +1191,7 @@ final class Hotspot {
     static void syncOverlay() {
         final Context ctx = appCtx;
         if (ctx == null) return;
+        if (current.enabled) wakeSafetyLoop();
         final int myGen = serviceGen;
         mainHandler.post(new Runnable() {
             @Override public void run() {
