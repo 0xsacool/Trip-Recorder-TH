@@ -21,6 +21,7 @@ final class HelperLink {
     private PrintWriter out;
     private String lastReply = "";
     private int gear = -1;
+    private String lastFgPkg = "";
 
     HelperLink(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -66,7 +67,24 @@ final class HelperLink {
 
     /** The turn signal (1 off, 2 and 3 left, 4 and 5 right), or -1 when it cannot be read. */
     synchronized int turn() {
-        return ask("turn", "t1");
+        if (socket == null) return -1;
+        try {
+            out.println("turn");
+            String line = readBoundedLine(in, MAX_LINE_CHARS);
+            if (line == null) throw new IOException("helper closed the connection");
+            TelemetryOverlayModel.TurnReply rep = TelemetryOverlayModel.parseT1Reply(line);
+            if (rep == null) {
+                lastReply = "invalid_t1";
+                close();
+                return -1;
+            }
+            lastReply = line;
+            gear = rep.gear;
+            return rep.turnState;
+        } catch (IOException e) {
+            close();
+            return -1;
+        }
     }
 
     /** Starts (1) or stops (2) the head-unit-to-instrument projection, or just reads it (0); returns the state, or -1. */
@@ -104,23 +122,46 @@ final class HelperLink {
             if (line == null) throw new IOException("helper closed the connection");
             lastReply = line;
             String[] p = line.split(" ");
-            if (p.length >= 5 && p[0].equals("t1")) {
-                try {
-                    gear = Integer.parseInt(p[4]);
-                } catch (NumberFormatException e) {
-                    gear = -1;
-                }
+            if (p.length < 2 || !p[0].equals(tag)) {
+                close(); // drop desynchronized wire stream
+                return -1;
             }
-            if (p.length < 2 || !p[0].equals(tag)) return -1; // an older helper does not know the request
+            if ("nan".equals(p[1])) return -1; // legitimate unreadable projection reply (p1 nan); keep socket open
             try {
                 return Integer.parseInt(p[1]);
             } catch (NumberFormatException e) {
+                close();
                 return -1;
             }
         } catch (IOException e) {
             close();
             return -1;
         }
+    }
+
+    /** Queries Display 0 foreground home status ("f1 <1|0|-1> <pkg>"); fails closed on protocol error. */
+    synchronized int foreground() {
+        if (socket == null) return TelemetryOverlayModel.LAUNCHER_UNKNOWN;
+        try {
+            out.println("fg");
+            String line = readBoundedLine(in, MAX_LINE_CHARS);
+            if (line == null) throw new IOException("helper closed the connection");
+            TelemetryOverlayModel.ForegroundReply rep = TelemetryOverlayModel.parseF1Reply(line);
+            if (rep == null) {
+                lastReply = "invalid_f1";
+                close();
+                return TelemetryOverlayModel.LAUNCHER_UNKNOWN;
+            }
+            lastFgPkg = rep.pkg;
+            return rep.state;
+        } catch (IOException e) {
+            close();
+            return TelemetryOverlayModel.LAUNCHER_UNKNOWN;
+        }
+    }
+
+    synchronized String lastFgPkg() {
+        return lastFgPkg;
     }
 
     /** The gearbox mode from the last turn reading (1 = P, 4 = D), or -1 when it was not there. */
@@ -133,17 +174,26 @@ final class HelperLink {
         return lastReply;
     }
 
-    /** Reads one LF-terminated line up to {@code maxChars}, closing on runaway wire input. */
+    /**
+     * Reads one strictly LF-terminated line up to {@code maxChars}.
+     * Rejects unterminated EOF frames and strips only a single trailing CR immediately preceding LF
+     * (embedded CR bytes remain in the string so strict parsers reject injected frames).
+     */
     private static String readBoundedLine(BufferedReader r, int maxChars) throws IOException {
         StringBuilder sb = new StringBuilder();
         int ch;
         while ((ch = r.read()) != -1) {
-            if (ch == '\n') return sb.toString();
-            if (ch == '\r') continue;
+            if (ch == '\n') {
+                int len = sb.length();
+                if (len > 0 && sb.charAt(len - 1) == '\r') {
+                    sb.setLength(len - 1);
+                }
+                return sb.toString();
+            }
             if (sb.length() >= maxChars) throw new IOException("helper reply exceeded max length");
             sb.append((char) ch);
         }
-        return sb.length() == 0 ? null : sb.toString();
+        return null; // unterminated EOF is a protocol failure
     }
 
     synchronized void close() {
@@ -155,5 +205,7 @@ final class HelperLink {
         socket = null;
         in = null;
         out = null;
+        gear = -1;
+        lastFgPkg = "";
     }
 }

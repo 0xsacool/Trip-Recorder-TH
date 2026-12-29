@@ -17,9 +17,18 @@ final class TelemetryOverlayModel {
     static final int MAX_PILL_METRICS = 6;
     static final int MIN_OPACITY = 55;
     static final int MAX_OPACITY = 100;
-    static final int DEFAULT_OPACITY = 94;
+    static final int DEFAULT_OPACITY = 95;
     /** Shared opacity presets used identically by both Tweaks and the inline overlay drawer. */
-    static final int[] OPACITY_PRESETS = {60, 75, 85, 94, 100};
+    static final int[] OPACITY_PRESETS = {60, 75, 85, 95, 100};
+
+    /** Display visibility scope for the floating telemetry window. */
+    static final int DISPLAY_ALL_APPS = 0;
+    static final int DISPLAY_LAUNCHER_ONLY = 1;
+
+    /** Resolved foreground Launcher detection state. */
+    static final int LAUNCHER_UNKNOWN = -1;
+    static final int LAUNCHER_OTHER = 0;
+    static final int LAUNCHER_HOME = 1;
 
     /** Matches ImageSetting values for BYD's "Triggered by Turn Signal" car setting. */
     static final int OEM_CAM_UNKNOWN = -1;
@@ -312,6 +321,252 @@ final class TelemetryOverlayModel {
         return layout == LAYOUT_VERTICAL ? LAYOUT_VERTICAL : LAYOUT_HORIZONTAL;
     }
 
+    static int normalizeDisplayMode(int mode) {
+        return mode == DISPLAY_LAUNCHER_ONLY ? DISPLAY_LAUNCHER_ONLY : DISPLAY_ALL_APPS;
+    }
+
+    /** Transient system overlays (AC bar, volume, SystemUI) that should not flip Launcher state. */
+    static boolean isSystemOverlayPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        return "android".equals(pkg)
+                || "com.android.systemui".equals(pkg)
+                || "com.byd.systemui".equals(pkg)
+                || "com.byd.ac".equals(pkg)
+                || "com.byd.avc".equals(pkg)
+                || "com.byd.notification".equals(pkg);
+    }
+
+    /** Navigation apps commonly embedded inside BYD's Home screen desktop card (ActivityView). */
+    static boolean isEmbeddedHomeCandidate(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        return "com.google.android.apps.maps".equals(pkg)
+                || "com.autonavi.amapauto".equals(pkg)
+                || "com.baidu.navi".equals(pkg)
+                || "com.waze".equals(pkg);
+    }
+
+    /** Known BYD / Android launcher package names as fallback alongside PackageManager CATEGORY_HOME. */
+    static boolean isKnownLauncherPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        return "com.byd.launcher".equals(pkg)
+                || "com.byd.carlauncher".equals(pkg)
+                || "com.byd.di.launcher".equals(pkg)
+                || "com.byd.home".equals(pkg)
+                || "com.byd.launcher3".equals(pkg)
+                || "com.android.launcher3".equals(pkg);
+    }
+
+    /**
+     * Validates and parses a Helper "f1 <1|0|-1> <pkg|->" wire reply.
+     * Rejects malformed tokens, whitespace injection, missing package on HOME/OTHER, or non-sentinel on UNKNOWN.
+     */
+    static final class ForegroundReply {
+        final int state;
+        final String pkg;
+
+        ForegroundReply(int state, String pkg) {
+            this.state = state;
+            this.pkg = pkg;
+        }
+    }
+
+    /** Validated Helper "t1 <int|nan> <lamps> <stalk> <gear>" wire reply. */
+    static final class TurnReply {
+        final int turnState; // -1 when "nan" (turn signal unreadable while gear may still be valid)
+        final int gear;
+
+        TurnReply(int turnState, int gear) {
+            this.turnState = turnState;
+            this.gear = gear;
+        }
+    }
+
+    private static boolean isStrictAsciiToken(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            boolean ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    static ForegroundReply parseF1Reply(String line) {
+        if (line == null || line.isEmpty()) return null;
+        if (line.indexOf('\t') >= 0 || line.indexOf('\r') >= 0 || line.indexOf('\n') >= 0) return null;
+        String[] p = line.split(" ", -1);
+        if (p.length != 3 || !"f1".equals(p[0])) return null;
+        String tok = p[2];
+        if ("1".equals(p[1])) {
+            if ("-".equals(tok) || !isStrictAsciiToken(tok)) return null;
+            return new ForegroundReply(LAUNCHER_HOME, tok);
+        }
+        if ("0".equals(p[1])) {
+            if ("-".equals(tok) || !isStrictAsciiToken(tok)) return null;
+            return new ForegroundReply(LAUNCHER_OTHER, tok);
+        }
+        if ("-1".equals(p[1])) {
+            if (!"-".equals(tok)) return null;
+            return new ForegroundReply(LAUNCHER_UNKNOWN, "");
+        }
+        return null;
+    }
+
+    /** Valid BYD gearbox modes: 1=P, 2=R, 3=N, 4=D, 5=M, 6=S. Rejects out-of-range sentinels like 0/24/255. */
+    static boolean isValidGear(int gear) {
+        return gear >= 1 && gear <= 6;
+    }
+
+    /** Worst-case realistic capsule value string per metric for pre-layout screen-fit measurement. */
+    static String maxPillSample(Metric m) {
+        if (m == null) return "--";
+        switch (m) {
+            case BATT_TEMP: return "48°C";
+            case POWER: return "+120 kW";
+            case AVG_CONSUMPTION: return "≈22.4";
+            case INST_CONSUMPTION: return "-99.9";
+            case SOC: return "100%";
+            case RANGE: return "≈450 km";
+            case SPEED: return "180";
+            case CELL_VOLTAGE: return "3.33-3.33V";
+            case CHARGE_VOLTAGE: return "450 V";
+            case MOTOR_RPM: return "12.5k";
+            case TRIP_ENERGY: return "1234.5 km";
+            default: return "--";
+        }
+    }
+
+    static TurnReply parseT1Reply(String line) {
+        if (line == null || line.isEmpty()) return null;
+        if (line.indexOf('\t') >= 0 || line.indexOf('\r') >= 0 || line.indexOf('\n') >= 0) return null;
+        String[] p = line.split(" ", -1);
+        if (p.length != 5 || !"t1".equals(p[0])) return null;
+        int turn;
+        if ("nan".equals(p[1])) {
+            turn = -1;
+        } else {
+            try {
+                turn = Integer.parseInt(p[1]);
+                if (turn < 0) return null;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        try {
+            Integer.parseInt(p[2]);
+            Integer.parseInt(p[3]);
+            int gear = Integer.parseInt(p[4]);
+            if (gear != -1 && !isValidGear(gear)) return null;
+            return new TurnReply(turn, gear);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Pure UsageEvents state machine determining whether the head-unit Launcher (Home screen) is
+     * currently visible. Tracks active home activity components (pkg/cls) and per-component pause
+     * state so overlapping same-component instances and launcher settings sub-activities are handled
+     * accurately, ignores transient system overlays, and deduplicates all events sharing the same ms.
+     */
+    static final class LauncherTracker {
+        static final int EVENT_RESUMED = 1;
+        static final int EVENT_PAUSED = 2;
+        static final int EVENT_STOPPED = 23;
+
+        private int state = LAUNCHER_UNKNOWN;
+        private boolean launcherPaused;
+        private final java.util.HashMap<String, Boolean> activeHomePaused = new java.util.HashMap<String, Boolean>();
+        private final LinkedHashSet<String> seenAtLastMs = new LinkedHashSet<String>();
+        private long lastEventTimeMs;
+
+        void reset() {
+            state = LAUNCHER_UNKNOWN;
+            launcherPaused = false;
+            activeHomePaused.clear();
+            seenAtLastMs.clear();
+            lastEventTimeMs = 0L;
+        }
+
+        int state() {
+            return state;
+        }
+
+        long lastEventTimeMs() {
+            return lastEventTimeMs;
+        }
+
+        boolean isLauncherPaused() {
+            return launcherPaused;
+        }
+
+        private static String compKey(String pkg, String cls) {
+            return pkg + "/" + (cls == null ? "" : cls);
+        }
+
+        void applyEvent(int eventType, String pkg, String cls, boolean isHomeActivity, long timeMs) {
+            String key = compKey(pkg == null ? "" : pkg, cls);
+            if (timeMs < lastEventTimeMs) return;
+            String dedupKey = eventType + ":" + key;
+            if (timeMs == lastEventTimeMs) {
+                if (!seenAtLastMs.add(dedupKey)) return;
+            } else {
+                lastEventTimeMs = timeMs;
+                seenAtLastMs.clear();
+                seenAtLastMs.add(dedupKey);
+            }
+
+            if (pkg == null || pkg.isEmpty() || isSystemOverlayPackage(pkg)) return;
+
+            if (isHomeActivity) {
+                if (eventType == EVENT_RESUMED) {
+                    activeHomePaused.put(key, Boolean.FALSE);
+                    state = LAUNCHER_HOME;
+                    launcherPaused = false;
+                } else if (eventType == EVENT_PAUSED) {
+                    if (activeHomePaused.containsKey(key)) {
+                        activeHomePaused.put(key, Boolean.TRUE);
+                    }
+                    launcherPaused = true;
+                } else if (eventType == EVENT_STOPPED) {
+                    if (cls == null || cls.isEmpty()) {
+                        String prefix = pkg + "/";
+                        ArrayList<String> toRemove = new ArrayList<String>();
+                        for (java.util.Map.Entry<String, Boolean> en : activeHomePaused.entrySet()) {
+                            if (en.getKey().startsWith(prefix) && Boolean.TRUE.equals(en.getValue())) {
+                                toRemove.add(en.getKey());
+                            }
+                        }
+                        for (int i = 0; i < toRemove.size(); i++) {
+                            activeHomePaused.remove(toRemove.get(i));
+                        }
+                    } else {
+                        // A component cannot legitimately stop without pausing first; a STOPPED event
+                        // while paused==FALSE belongs to an older overlapping instance being destroyed.
+                        if (Boolean.TRUE.equals(activeHomePaused.get(key))) {
+                            activeHomePaused.remove(key);
+                        }
+                    }
+                    if (activeHomePaused.isEmpty()) {
+                        state = LAUNCHER_OTHER;
+                        launcherPaused = false;
+                    }
+                }
+                return;
+            }
+
+            if (eventType == EVENT_RESUMED) {
+                if (state == LAUNCHER_HOME && isEmbeddedHomeCandidate(pkg)) {
+                    return;
+                }
+                activeHomePaused.clear();
+                state = LAUNCHER_OTHER;
+                launcherPaused = false;
+            }
+        }
+    }
+
     /** Resolves OEM_AUTO into GREY_LIGHT (day) or NAVY_DARK (night); leaves explicit presets unchanged. */
     static ColorPreset resolvePreset(ColorPreset preset, boolean dayLight) {
         ColorPreset p = preset == null ? ColorPreset.OEM_AUTO : preset;
@@ -343,8 +598,21 @@ final class TelemetryOverlayModel {
     static boolean shouldShow(boolean enabled, boolean serviceRunning, boolean permitted, boolean interactive,
                               boolean appForeground, boolean autoHideInApp,
                               boolean blindSpotShowing, boolean reverseGear) {
+        return shouldShow(enabled, serviceRunning, permitted, interactive, appForeground, autoHideInApp,
+                blindSpotShowing, reverseGear, DISPLAY_ALL_APPS, LAUNCHER_UNKNOWN);
+    }
+
+    /** Full visibility policy including Launcher-only vs All-apps display scope. */
+    static boolean shouldShow(boolean enabled, boolean serviceRunning, boolean permitted, boolean interactive,
+                              boolean appForeground, boolean autoHideInApp,
+                              boolean blindSpotShowing, boolean reverseGear,
+                              int displayMode, int launcherState) {
         if (!enabled || !serviceRunning || !permitted || !interactive) return false;
         if (blindSpotShowing || reverseGear) return false;
+        if (normalizeDisplayMode(displayMode) == DISPLAY_LAUNCHER_ONLY) {
+            if (appForeground) return false;
+            return launcherState == LAUNCHER_HOME;
+        }
         if (autoHideInApp && appForeground) return false;
         return true;
     }
@@ -362,7 +630,7 @@ final class TelemetryOverlayModel {
         if (!watchEnabled || !linkEnabled) return false;
         if (!linkConnected) return wasReverse;
         if (gear == 2) return true;
-        if (gear > 0) return false;
+        if (isValidGear(gear)) return false;
         return wasReverse;
     }
 
@@ -375,8 +643,8 @@ final class TelemetryOverlayModel {
     static boolean isGearUnsafeForOverlay(boolean linkEnabled, int lastGear,
                                           long lastGearMs, long nowMs, long maxAgeMs) {
         if (!linkEnabled) return false;
-        if (lastGear == 2) return true;
-        if (lastGear <= 0 || lastGearMs <= 0 || nowMs < lastGearMs) return true;
+        if (!isValidGear(lastGear) || lastGear == 2) return true;
+        if (lastGearMs <= 0 || nowMs < lastGearMs) return true;
         return nowMs - lastGearMs > maxAgeMs;
     }
 

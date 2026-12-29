@@ -10,6 +10,7 @@ public final class TelemetryOverlayTest {
         testColorPaletteAndLayoutNormalization();
         testOpacityAndSizeNormalization();
         testVisibilityAndSafetyPreemption();
+        testLauncherOnlyVisibilityAndTracker();
         testCalculationsAndFormatting();
         testRestrainedOemSemanticTones();
         System.out.println("TelemetryOverlayTest passed");
@@ -97,6 +98,7 @@ public final class TelemetryOverlayTest {
         eq(TelemetryOverlayModel.MIN_OPACITY, TelemetryOverlayModel.clampOpacity(10), "opacity floor");
         eq(TelemetryOverlayModel.MAX_OPACITY, TelemetryOverlayModel.clampOpacity(150), "opacity ceil");
         eq(80, TelemetryOverlayModel.clampOpacity(80), "opacity in range");
+        eq(95, TelemetryOverlayModel.DEFAULT_OPACITY, "default opacity is 95%");
         check(TelemetryOverlayModel.OPACITY_PRESETS.length >= 3, "shared opacity presets defined");
         boolean hasDefaultOpacity = false;
         for (int i = 0; i < TelemetryOverlayModel.OPACITY_PRESETS.length; i++) {
@@ -356,6 +358,181 @@ public final class TelemetryOverlayTest {
                 "hold expires cleanly at exact deadline");
         eq(0L, TelemetryOverlayModel.nextOemCameraHoldUntil(false, false, holdOnFall, 17_200L, 2200L),
                 "expired hold deadline clears to 0");
+    }
+
+    private static void testLauncherOnlyVisibilityAndTracker() {
+        eq(TelemetryOverlayModel.DISPLAY_ALL_APPS, TelemetryOverlayModel.normalizeDisplayMode(0), "all apps mode");
+        eq(TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY, TelemetryOverlayModel.normalizeDisplayMode(1), "launcher only mode");
+        eq(TelemetryOverlayModel.DISPLAY_ALL_APPS, TelemetryOverlayModel.normalizeDisplayMode(99), "invalid display mode defaults all apps");
+
+        // Launcher-only mode visibility rules
+        check(TelemetryOverlayModel.shouldShow(true, true, true, true, false, true, false, false,
+                        TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY, TelemetryOverlayModel.LAUNCHER_HOME),
+                "shows when on Launcher in Launcher-only mode");
+        check(!TelemetryOverlayModel.shouldShow(true, true, true, true, false, true, false, false,
+                        TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY, TelemetryOverlayModel.LAUNCHER_OTHER),
+                "hides over YouTube Music / Google Home in Launcher-only mode");
+        check(!TelemetryOverlayModel.shouldShow(true, true, true, true, false, true, false, false,
+                        TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY, TelemetryOverlayModel.LAUNCHER_UNKNOWN),
+                "hides when Launcher state is unknown in Launcher-only mode");
+        check(!TelemetryOverlayModel.shouldShow(true, true, true, true, true, false, false, false,
+                        TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY, TelemetryOverlayModel.LAUNCHER_HOME),
+                "hides inside EV TripLog even if autoHideInApp is false when Launcher-only is active");
+        check(!TelemetryOverlayModel.shouldShow(true, true, true, true, false, true, false, true,
+                        TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY, TelemetryOverlayModel.LAUNCHER_HOME),
+                "reverse gear still preempts Launcher-only mode");
+
+        // LauncherTracker UsageEvents state machine (BYD embedded map vs full-screen apps)
+        TelemetryOverlayModel.LauncherTracker tr = new TelemetryOverlayModel.LauncherTracker();
+        eq(TelemetryOverlayModel.LAUNCHER_UNKNOWN, tr.state(), "starts unknown");
+
+        // 1. User lands on BYD Home / Launcher
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 1000L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "launcher resumed -> HOME");
+
+        // 2. User adjusts AC bar / volume (SystemUI) -> stays HOME
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.ac", "com.byd.ac.Bar", false, 1500L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "BYD AC popup does not leave HOME");
+
+        // 3. User touches embedded Google Maps widget inside BYD Home (Launcher pauses without stopping) -> stays HOME
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_PAUSED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 2000L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.google.android.apps.maps", "com.google.android.maps.MapsActivity", false, 2050L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "embedded Google Maps on Home stays HOME");
+
+        // 4. User opens full-screen YouTube Music -> immediately OTHER
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.google.android.apps.youtube.music", "com.ytm.Main", false, 3000L);
+        eq(TelemetryOverlayModel.LAUNCHER_OTHER, tr.state(), "YouTube Music -> OTHER");
+
+        // 5. User presses Home -> back to HOME
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 4000L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "back to Launcher -> HOME");
+
+        // 6. User opens full-screen Google Maps -> Launcher pauses then receives EVENT_STOPPED -> OTHER
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_PAUSED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 4450L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.google.android.apps.maps", "com.google.android.maps.MapsActivity", false, 4500L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_STOPPED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 4700L);
+        eq(TelemetryOverlayModel.LAUNCHER_OTHER, tr.state(), "full-screen Maps stopping Launcher -> OTHER");
+
+        // 7. HOME -> Google Home directly -> OTHER
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 4900L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "returned to HOME before Google Home");
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.google.android.apps.chromecast.app", "com.gh.Main", false, 5000L);
+        eq(TelemetryOverlayModel.LAUNCHER_OTHER, tr.state(), "HOME -> Google Home directly -> OTHER");
+
+        // 8. HOME -> SystemUI -> launcher paused & STOPPED -> OTHER
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 5500L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.android.systemui", "com.android.systemui.Panel", false, 5600L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "SystemUI alone stays HOME");
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_PAUSED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 5650L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_STOPPED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 5700L);
+        eq(TelemetryOverlayModel.LAUNCHER_OTHER, tr.state(), "Launcher STOPPED after SystemUI -> OTHER");
+
+        // 9. Multi-activity AND same-component overlapping launcher instances + non-home launcher settings activity
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.HomeA", true, 6000L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_PAUSED,
+                "com.byd.launcher", "com.byd.launcher.HomeA", true, 6050L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.HomeB", true, 6100L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_STOPPED,
+                "com.byd.launcher", "com.byd.launcher.HomeA", true, 6200L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "overlapping HomeA stop keeps HomeB as HOME");
+        // Same-component overlapping recreation: HomeB(1) pauses -> HomeB(2) resumes -> HomeB(1) stops -> stays HOME
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_PAUSED,
+                "com.byd.launcher", "com.byd.launcher.HomeB", true, 6220L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.HomeB", true, 6240L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_STOPPED,
+                "com.byd.launcher", "com.byd.launcher.HomeB", true, 6260L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "same-component stale stop after newer resume stays HOME");
+        // Launcher's own settings activity is NOT a CATEGORY_HOME component (isHomeActivity=false)
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.SettingsActivity", false, 6300L);
+        eq(TelemetryOverlayModel.LAUNCHER_OTHER, tr.state(), "launcher Settings sub-activity -> OTHER");
+
+        // 10. Multi-event equal-millisecond inclusive replay deduplication
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 7000L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_PAUSED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 7000L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.google.android.apps.youtube.music", "com.ytm.Main", false, 7000L);
+        eq(TelemetryOverlayModel.LAUNCHER_OTHER, tr.state(), "distinct equal-ms events all applied");
+        // Replaying the exact same 7000L batch on next inclusive query must NOT flip back to HOME!
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 7000L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_PAUSED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 7000L);
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.google.android.apps.youtube.music", "com.ytm.Main", false, 7000L);
+        eq(TelemetryOverlayModel.LAUNCHER_OTHER, tr.state(), "replayed equal-ms batch does not revert to HOME");
+
+        // 11. Reset after clock rollback allows earlier timestamps cleanly
+        tr.reset();
+        tr.applyEvent(TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED,
+                "com.byd.launcher", "com.byd.launcher.Main", true, 100L);
+        eq(TelemetryOverlayModel.LAUNCHER_HOME, tr.state(), "reset clears watermark for clock rollback");
+
+        // 12. Strict Helper f1 wire-protocol parser rejects all malformed / displaced / sentinel-mismatch replies
+        TelemetryOverlayModel.ForegroundReply rHome = TelemetryOverlayModel.parseF1Reply("f1 1 com.byd.launcher");
+        check(rHome != null && rHome.state == TelemetryOverlayModel.LAUNCHER_HOME && "com.byd.launcher".equals(rHome.pkg),
+                "valid f1 home reply");
+        TelemetryOverlayModel.ForegroundReply rOther = TelemetryOverlayModel.parseF1Reply("f1 0 com.ytm");
+        check(rOther != null && rOther.state == TelemetryOverlayModel.LAUNCHER_OTHER && "com.ytm".equals(rOther.pkg),
+                "valid f1 other reply");
+        TelemetryOverlayModel.ForegroundReply rUnk = TelemetryOverlayModel.parseF1Reply("f1 -1 -");
+        check(rUnk != null && rUnk.state == TelemetryOverlayModel.LAUNCHER_UNKNOWN && rUnk.pkg.isEmpty(),
+                "valid f1 unknown reply");
+        check(TelemetryOverlayModel.parseF1Reply("f1 1") == null, "incomplete f1 rejected");
+        check(TelemetryOverlayModel.parseF1Reply("f1 1 -") == null, "HOME with '-' sentinel rejected");
+        check(TelemetryOverlayModel.parseF1Reply("f1 0 -") == null, "OTHER with '-' sentinel rejected");
+        check(TelemetryOverlayModel.parseF1Reply("f1 -1 com.x") == null, "UNKNOWN with non-sentinel pkg rejected");
+        check(TelemetryOverlayModel.parseF1Reply("f1 1 pkg\tbad") == null, "f1 with tab injection rejected");
+        check(TelemetryOverlayModel.parseF1Reply("f1 1 com.byd.laun\rcher") == null, "f1 with embedded CR rejected");
+        check(TelemetryOverlayModel.parseF1Reply("f1 2 com.byd.launcher") == null, "out-of-range f1 state rejected");
+        check(TelemetryOverlayModel.parseF1Reply("t1 1 1 1 4") == null, "displaced t1 reply rejected");
+        check(TelemetryOverlayModel.parseF1Reply("f1 bad com.x") == null, "non-numeric f1 rejected");
+
+        // 13. Strict Helper t1 wire-protocol parser validates all 5 fields, gear bounds (1..6 or -1), and legitimate nan + gear
+        TelemetryOverlayModel.TurnReply tDrive = TelemetryOverlayModel.parseT1Reply("t1 1 1 1 4");
+        check(tDrive != null && tDrive.turnState == 1 && tDrive.gear == 4, "valid t1 drive reply");
+        TelemetryOverlayModel.TurnReply tNanRev = TelemetryOverlayModel.parseT1Reply("t1 nan -1 -1 2");
+        check(tNanRev != null && tNanRev.turnState == -1 && tNanRev.gear == 2, "valid t1 nan turn with reverse gear");
+        TelemetryOverlayModel.TurnReply tUnkGear = TelemetryOverlayModel.parseT1Reply("t1 1 1 1 -1");
+        check(tUnkGear != null && tUnkGear.turnState == 1 && tUnkGear.gear == -1, "valid t1 unreadable gear -1");
+        check(TelemetryOverlayModel.parseT1Reply("t1 1 1 1 255") == null, "out-of-range gear 255 rejected");
+        check(TelemetryOverlayModel.parseT1Reply("t1 1 1 1 24") == null, "out-of-range gear 24 rejected");
+        check(TelemetryOverlayModel.parseT1Reply("t1 1 1 1 0") == null, "gear 0 rejected");
+        check(TelemetryOverlayModel.parseT1Reply("t1 1 1 1 2\r4") == null, "t1 with embedded CR rejected");
+        check(TelemetryOverlayModel.parseT1Reply("t1 1") == null, "truncated t1 rejected");
+        check(TelemetryOverlayModel.parseT1Reply("t1 bad") == null, "malformed t1 rejected");
+        check(TelemetryOverlayModel.parseT1Reply("t1 1 1 1 bad") == null, "non-numeric gear in t1 rejected");
+        check(TelemetryOverlayModel.parseT1Reply("f1 1 com.byd.launcher") == null, "displaced f1 rejected by t1 parser");
+        check(TelemetryOverlayModel.parseT1Reply("t1 1 1\t1 4") == null, "tab injection in t1 rejected");
+
+        // 14. Out-of-range direct gear values (255, 24, 0) never clear reverse latch or pass gear safety gate
+        check(TelemetryOverlayModel.nextReverseState(true, 255, true, true, true), "gear 255 keeps reverse latched");
+        check(TelemetryOverlayModel.nextReverseState(true, 24, true, true, true), "gear 24 keeps reverse latched");
+        check(TelemetryOverlayModel.nextReverseState(true, 0, true, true, true), "gear 0 keeps reverse latched");
+        check(!TelemetryOverlayModel.nextReverseState(true, 4, true, true, true), "valid gear D (4) clears reverse");
+        check(TelemetryOverlayModel.isGearUnsafeForOverlay(true, 255, 1000L, 1100L, 10_000L), "gear 255 stays unsafe");
+        check(TelemetryOverlayModel.isGearUnsafeForOverlay(true, 24, 1000L, 1100L, 10_000L), "gear 24 stays unsafe");
+        check(!TelemetryOverlayModel.isGearUnsafeForOverlay(true, 4, 1000L, 1100L, 10_000L), "fresh valid gear 4 is safe");
     }
 
     private static void testCalculationsAndFormatting() {

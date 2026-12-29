@@ -604,14 +604,36 @@ final class Prefs {
         sp(c).edit().putString("telemetry_float_metrics", TelemetryOverlayModel.serializeMetrics(metrics)).apply();
     }
 
-    /** Background opacity percent (55..100) for the floating telemetry window. */
+    /**
+     * Background opacity percent (55..100) for the floating telemetry window (default 95%).
+     * Intentionally migrates pre-v2 stored 94% (the old dev.18/dev.19 default preset) once to 95%
+     * so upgraders land cleanly on the 95% preset chip; any subsequent manual 94% choice is kept.
+     */
     static int telemetryOpacity(Context c) {
-        return TelemetryOverlayModel.clampOpacity(
-                sp(c).getInt("telemetry_float_opacity", TelemetryOverlayModel.DEFAULT_OPACITY));
+        SharedPreferences p = sp(c);
+        int raw = p.getInt("telemetry_float_opacity", TelemetryOverlayModel.DEFAULT_OPACITY);
+        if (raw == 94 && !p.getBoolean("telemetry_opacity_v2", false)) {
+            return TelemetryOverlayModel.DEFAULT_OPACITY;
+        }
+        return TelemetryOverlayModel.clampOpacity(raw);
     }
 
     static void setTelemetryOpacity(Context c, int pct) {
-        sp(c).edit().putInt("telemetry_float_opacity", TelemetryOverlayModel.clampOpacity(pct)).apply();
+        sp(c).edit()
+                .putInt("telemetry_float_opacity", TelemetryOverlayModel.clampOpacity(pct))
+                .putBoolean("telemetry_opacity_v2", true)
+                .apply();
+    }
+
+    /** Visibility scope: DISPLAY_ALL_APPS (0) or DISPLAY_LAUNCHER_ONLY (1). */
+    static int telemetryDisplayMode(Context c) {
+        return TelemetryOverlayModel.normalizeDisplayMode(
+                sp(c).getInt("telemetry_float_display_mode", TelemetryOverlayModel.DISPLAY_ALL_APPS));
+    }
+
+    static void setTelemetryDisplayMode(Context c, int mode) {
+        sp(c).edit().putInt("telemetry_float_display_mode",
+                TelemetryOverlayModel.normalizeDisplayMode(mode)).apply();
     }
 
     /** Display size preset for the floating telemetry window (0 compact, 1 standard, 2 large). */

@@ -768,3 +768,19 @@ Drag or tap 2 items to reorder	ลากหรือแตะ 2 ช่องเ�
 Tap another item to swap or use arrows	แตะอีกช่องเพื่อสลับ หรือใช้ลูกศร
 Remove	นำออก
 Live preview	ตัวอย่างจริง
+Display mode	ตำแหน่งที่แสดง
+Launcher only	หน้าหลัก (Launcher)
+All apps	ทุกแอป
+Needs usage access	ต้องอนุญาตการเข้าถึงการใช้งานแอป
+Allow usage access so the window shows only on the Launcher and hides over other apps.	อนุญาตเพื่อให้แสดงเฉพาะหน้าหลัก (Launcher) และซ่อนอัตโนมัติเมื่อเปิดแอปอื่น
+Open Usage access settings and turn on EV TripLog to detect the Launcher.	เปิดการตั้งค่าสิทธิ์เข้าถึงการใช้งาน แล้วเปิดอนุญาต EV TripLog เพื่อตรวจจับหน้าหลัก
+Showing on Launcher	กำลังแสดงบนหน้าหลัก
+Active — shown on Launcher only	เปิดใช้งาน — แสดงเฉพาะหน้าหลัก (Launcher)
+Floating telemetry is hidden.	ซ่อนหน้าต่างข้อมูลลอยไว้
+Shows only on the car's Launcher (Home screen) and hides automatically over other apps.	แสดงเฉพาะหน้าหลักของรถ (Launcher) และซ่อนอัตโนมัติเมื่อเปิดแอปอื่น
+Shows over all apps on screen.	แสดงทับทุกแอปบนหน้าจอ
+Shows over other apps (hidden inside EV TripLog).	แสดงทับแอปอื่น (ซ่อนอัตโนมัติขณะดูแอป EV TripLog)
+Active on Launcher — camera auto-hide needs Vehicle data link	เปิดใช้งานเฉพาะหน้าหลัก — ซ่อนเมื่อเปิดกล้องต้องเปิดการเชื่อมต่อข้อมูลรถ
+Showing on Launcher — waiting for gear/camera link	กำลังแสดงบนหน้าหลัก — รอเชื่อมต่อสัญญาณเกียร์/กล้อง
+Active on Launcher — waiting for gear/camera link	เปิดใช้งานเฉพาะหน้าหลัก — รอเชื่อมต่อสัญญาณเกียร์/กล้อง
+Allow usage access in Tweaks to detect Launcher	กรุณาอนุญาตการเข้าถึงการใช้งานแอปในเครื่องมือเพิ่มเติม เพื่อตรวจจับหน้าหลัก

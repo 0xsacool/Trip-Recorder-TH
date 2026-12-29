@@ -44,6 +44,8 @@
     <!-- the blind-spot cameras: the car's 360-degree camera and a window over other apps (both given from the Tweaks screen) -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- optional usage access so the floating telemetry window can show only on the Launcher when selected -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
 
     <application
         android:name="org.triprecorderng.App"

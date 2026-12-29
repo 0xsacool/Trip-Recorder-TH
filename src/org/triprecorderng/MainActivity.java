@@ -739,7 +739,18 @@ public class MainActivity extends Activity {
         Hotspot.onTelemetryToggleChanged(this, true);
         refreshTelemetryButton();
         TelemetryOverlay.sync(this);
-        if (!Prefs.linkEnabled(this)) {
+        if (Prefs.telemetryDisplayMode(this) == TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY) {
+            TelemetryOverlay.onDisplayModeChanged(this);
+            if (!Prefs.linkEnabled(this)) {
+                if (!TelemetryOverlay.hasUsageStatsPermission(this)) {
+                    toast(L.t("Needs usage access"));
+                } else {
+                    toast(L.t("Active on Launcher — camera auto-hide needs Vehicle data link"));
+                }
+            } else {
+                toast(L.t("Active — shown on Launcher only"));
+            }
+        } else if (!Prefs.linkEnabled(this)) {
             toast(Prefs.telemetryAutoHideInApp(this)
                     ? L.t("Floating telemetry on over other apps (turn on Vehicle data link for camera auto-hide)")
                     : L.t("Floating telemetry on (turn on Vehicle data link for camera auto-hide)"));

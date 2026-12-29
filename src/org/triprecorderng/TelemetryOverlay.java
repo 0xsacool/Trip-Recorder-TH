@@ -3,8 +3,12 @@ package org.triprecorderng;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.app.AppOpsManager;
+import android.app.usage.UsageEvents;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
@@ -17,6 +21,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -30,11 +35,19 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Smooth, ultra-minimal floating telemetry HUD styled for OEM automotive displays.
@@ -51,6 +64,7 @@ import java.util.Locale;
  */
 final class TelemetryOverlay {
     static final Tweaks.Action PERM_ACTION = new Tweaks.Action();
+    static final Tweaks.Action USAGE_PERM_ACTION = new Tweaks.Action();
 
     /** Immutable resolved OEM automotive color theme. */
     static final class Palette {
@@ -235,6 +249,43 @@ final class TelemetryOverlay {
     private static int shownOpacity = TelemetryOverlayModel.DEFAULT_OPACITY;
     private static int shownSizePct = TelemetryOverlayModel.DEFAULT_SIZE_PCT;
     private static int shownLayout = TelemetryOverlayModel.LAYOUT_HORIZONTAL;
+    private static int shownDisplayMode = TelemetryOverlayModel.DISPLAY_ALL_APPS;
+
+    /** Immutable snapshot published exclusively by the single background UsageStats worker. */
+    private static final class UsageSnapshot {
+        static final UsageSnapshot UNKNOWN = new UsageSnapshot(TelemetryOverlayModel.LAUNCHER_UNKNOWN, 0L, false);
+        final int state;
+        final long sampledAtMonoMs;
+        final boolean permitted;
+
+        UsageSnapshot(int state, long sampledAtMonoMs, boolean permitted) {
+            this.state = state;
+            this.sampledAtMonoMs = sampledAtMonoMs;
+            this.permitted = permitted;
+        }
+    }
+
+    private static final long USAGE_POLL_INTERVAL_MS = 350L;
+    private static final long USAGE_FRESH_MS = 4000L;
+    private static final long USAGE_GAP_RESET_MS = 30_000L;
+    private static final long USAGE_BOOTSTRAP_COOLDOWN_MS = 5000L;
+    private static final TelemetryOverlayModel.LauncherTracker usageTracker = new TelemetryOverlayModel.LauncherTracker();
+    private static final Object USAGE_PUB_LOCK = new Object();
+    private static final AtomicBoolean usagePollQueued = new AtomicBoolean(false);
+    private static final AtomicBoolean usageResetPending = new AtomicBoolean(false);
+    private static final AtomicBoolean usageRerunPending = new AtomicBoolean(false);
+    private static int usageGen;
+    private static volatile UsageSnapshot latestUsage = UsageSnapshot.UNKNOWN;
+    private static volatile boolean usageUsedHelperLast;
+    private static ExecutorService usageExecutor;
+    // Fields owned strictly by the single-threaded usageExecutor worker:
+    private static Set<String> cachedHomeComponents = Collections.emptySet();
+    private static Set<String> cachedHomePkgs = Collections.emptySet();
+    private static long homePkgsCachedAtMs;
+    private static long lastUsageSuccessMonoMs;
+    private static long lastBootstrapAttemptMonoMs;
+    private static int lastWorkerLoggedState = Integer.MIN_VALUE;
+    private static volatile long lastUsageDispatchMonoMs;
     private static String shownMetricsKey = "";
     private static List<TelemetryOverlayModel.Metric> shownMetrics = TelemetryOverlayModel.defaultMetrics();
     private static SharedMotionController.Mode shownMotion = SharedMotionController.Mode.REDUCED;
@@ -274,6 +325,7 @@ final class TelemetryOverlay {
     private static View[] layoutCards;
     private static TelemetryIcons.LayoutSchematicView[] layoutSchematics;
     private static TextView[] layoutLabels;
+    private static TextView[] displayModeChips;
     private static View[] paletteSwatches;
     private static View[] accentSwatches;
     private static TextView customizeSizeLabel;
@@ -322,6 +374,24 @@ final class TelemetryOverlay {
         return Settings.canDrawOverlays(ctx);
     }
 
+    static boolean hasUsageStatsPermission(Context ctx) {
+        try {
+            AppOpsManager ops = (AppOpsManager) ctx.getSystemService(Context.APP_OPS_SERVICE);
+            if (ops == null) return false;
+            int mode = ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(), ctx.getPackageName());
+            return mode == AppOpsManager.MODE_ALLOWED;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** True when either the shell helper or Android Usage Access can tell whether Launcher is active. */
+    static boolean canDetectLauncher(Context ctx) {
+        return Hotspot.helperLauncherState() != TelemetryOverlayModel.LAUNCHER_UNKNOWN
+                || hasUsageStatsPermission(ctx);
+    }
+
     static boolean isAppForeground() {
         return appForeground;
     }
@@ -340,7 +410,29 @@ final class TelemetryOverlay {
         sync(ctx);
     }
 
-    /** Called from RecorderService's 250 ms tick; throttled to 1 Hz collapsed (750 ms expanded). */
+    /** Notifies watchers when Display mode changes so Helper fg wakes and UsageStats re-bootstraps cleanly. */
+    static void onDisplayModeChanged(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        invalidateUsageState();
+        if (Prefs.telemetryDisplayMode(app) == TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY) {
+            Hotspot.wakeFgWatcher(app);
+            if (Hotspot.helperLauncherState() == TelemetryOverlayModel.LAUNCHER_UNKNOWN) {
+                scheduleUsagePoll(app, true);
+            }
+        }
+        sync(app);
+    }
+
+    private static void invalidateUsageState() {
+        synchronized (USAGE_PUB_LOCK) {
+            usageGen++;
+            usageResetPending.set(true);
+            latestUsage = UsageSnapshot.UNKNOWN;
+        }
+    }
+
+    /** Called from RecorderService's 250 ms tick; schedules off-thread UsageStats checks at ~350 ms when needed. */
     static void onServiceTick(Context ctx) {
         if (ctx == null) return;
         Context app = ctx.getApplicationContext();
@@ -349,10 +441,272 @@ final class TelemetryOverlay {
             return;
         }
         long now = SystemClock.elapsedRealtime();
+        if (Prefs.telemetryDisplayMode(app) == TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY) {
+            int helperFg = Hotspot.helperLauncherState();
+            if (helperFg != TelemetryOverlayModel.LAUNCHER_UNKNOWN) {
+                usageUsedHelperLast = true;
+            } else {
+                boolean switchedFromHelper = usageUsedHelperLast;
+                if (switchedFromHelper) {
+                    usageUsedHelperLast = false;
+                    invalidateUsageState();
+                }
+                if (switchedFromHelper || lastUsageDispatchMonoMs == 0L
+                        || now < lastUsageDispatchMonoMs
+                        || now - lastUsageDispatchMonoMs >= USAGE_POLL_INTERVAL_MS) {
+                    scheduleUsagePoll(app, switchedFromHelper);
+                }
+            }
+        }
         long interval = expanded && Prefs.performanceRefresh(app) ? 750L : 1000L;
         if (now - lastServicePostMs < interval) return;
         lastServicePostMs = now;
         sync(app);
+    }
+
+    private static synchronized ExecutorService ensureUsageExecutor() {
+        if (usageExecutor == null) {
+            usageExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "telemetry-usage");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+        }
+        return usageExecutor;
+    }
+
+    /** Dispatches a single coalesced background UsageStats poll (never blocks the UI thread; never drops forced resets). */
+    private static void scheduleUsagePoll(final Context app, boolean forceReset) {
+        if (forceReset) {
+            usageResetPending.set(true);
+            usageRerunPending.set(true);
+        }
+        if (!usagePollQueued.compareAndSet(false, true)) return;
+        lastUsageDispatchMonoMs = SystemClock.elapsedRealtime();
+        try {
+            ensureUsageExecutor().execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        do {
+                            usageRerunPending.set(false);
+                            runUsagePollOnWorker(app);
+                        } while (usageRerunPending.get());
+                    } finally {
+                        usagePollQueued.set(false);
+                        if (usageRerunPending.getAndSet(false)) {
+                            scheduleUsagePoll(app, false);
+                        }
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+            usagePollQueued.set(false);
+        }
+    }
+
+    /** Grants usage-access permission via ADB loopback ONLY on explicit user permission action. */
+    static void allowUsagePermission(Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        synchronized (PERM_LOCK) {
+            if (USAGE_PERM_ACTION.state == Tweaks.Action.BUSY) return;
+            USAGE_PERM_ACTION.state = Tweaks.Action.BUSY;
+            USAGE_PERM_ACTION.detail = "";
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                String when = new SimpleDateFormat("HH:mm", L.dateLocale()).format(new Date());
+                try {
+                    AdbLoopback.Result r = new AdbLoopback(app).runShell(
+                            Hotspot.usagePermissionCommand(app), 20_000);
+                    boolean granted = hasUsageStatsPermission(app);
+                    if (r.status == AdbLoopback.Status.OK && granted) {
+                        USAGE_PERM_ACTION.detail = "";
+                        USAGE_PERM_ACTION.state = Tweaks.Action.OK;
+                        scheduleUsagePoll(app, true);
+                        sync(app);
+                    } else if (r.status != AdbLoopback.Status.OK) {
+                        USAGE_PERM_ACTION.detail = L.f("failed at %1$s: %2$s", when,
+                                r.status.name().toLowerCase(Locale.US).replace('_', ' '));
+                        USAGE_PERM_ACTION.state = Tweaks.Action.FAILED;
+                    } else {
+                        USAGE_PERM_ACTION.detail = L.f("failed at %1$s: %2$s", when, L.t("permission not granted"));
+                        USAGE_PERM_ACTION.state = Tweaks.Action.FAILED;
+                    }
+                    Diag.log("telemetry usage permission: " + r.status + " granted=" + granted);
+                } catch (Throwable e) {
+                    USAGE_PERM_ACTION.detail = L.f("failed at %s", when);
+                    USAGE_PERM_ACTION.state = Tweaks.Action.FAILED;
+                    Diag.log("telemetry usage permissions failed", e);
+                }
+            }
+        }, "telemetry-usage-perm");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void refreshHomeComponentsOnWorker(Context ctx) {
+        long now = SystemClock.elapsedRealtime();
+        if (homePkgsCachedAtMs > 0L && now >= homePkgsCachedAtMs && now - homePkgsCachedAtMs < 60_000L) {
+            return;
+        }
+        Set<String> pkgs = new HashSet<String>();
+        Set<String> comps = new HashSet<String>();
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            if (pm != null) {
+                Intent home = new Intent(Intent.ACTION_MAIN);
+                home.addCategory(Intent.CATEGORY_HOME);
+                List<ResolveInfo> list = pm.queryIntentActivities(home, 0);
+                if (list != null) {
+                    for (int i = 0; i < list.size(); i++) {
+                        ResolveInfo ri = list.get(i);
+                        if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                            pkgs.add(ri.activityInfo.packageName);
+                            if (ri.activityInfo.name != null && !ri.activityInfo.name.isEmpty()) {
+                                comps.add(ri.activityInfo.packageName + "/" + ri.activityInfo.name);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // fallback to known BYD launcher packages
+        }
+        cachedHomePkgs = pkgs;
+        cachedHomeComponents = comps;
+        homePkgsCachedAtMs = now;
+    }
+
+    private static boolean isHomeActivityOnWorker(Context ctx, String pkg, String cls) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        refreshHomeComponentsOnWorker(ctx);
+        if (cls != null && !cls.isEmpty() && !cachedHomeComponents.isEmpty()) {
+            return cachedHomeComponents.contains(pkg + "/" + cls);
+        }
+        return cachedHomePkgs.contains(pkg) || TelemetryOverlayModel.isKnownLauncherPackage(pkg);
+    }
+
+    /** Single-owner background UsageStats poll (never invoked on UI thread; atomic generation-guarded publication). */
+    private static void runUsagePollOnWorker(Context ctx) {
+        final int myGen;
+        synchronized (USAGE_PUB_LOCK) {
+            myGen = usageGen;
+        }
+        UsageSnapshot prev = latestUsage;
+        long nowMono = SystemClock.elapsedRealtime();
+        if (!hasUsageStatsPermission(ctx)) {
+            usageTracker.reset();
+            lastUsageSuccessMonoMs = 0L;
+            synchronized (USAGE_PUB_LOCK) {
+                if (myGen == usageGen) latestUsage = UsageSnapshot.UNKNOWN;
+            }
+            if (prev.state != TelemetryOverlayModel.LAUNCHER_UNKNOWN || prev.permitted) {
+                sync(ctx);
+            }
+            return;
+        }
+        try {
+            android.app.usage.UsageStatsManager usm =
+                    (android.app.usage.UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) return;
+
+            long nowWall = System.currentTimeMillis();
+            boolean forceReset = usageResetPending.getAndSet(false);
+            boolean gapTooLong = lastUsageSuccessMonoMs > 0L
+                    && (nowMono < lastUsageSuccessMonoMs || nowMono - lastUsageSuccessMonoMs > USAGE_GAP_RESET_MS);
+            long lastEv = usageTracker.lastEventTimeMs();
+            boolean clockRollback = lastEv > nowWall;
+
+            boolean needsBootstrap = forceReset || gapTooLong || clockRollback
+                    || usageTracker.state() == TelemetryOverlayModel.LAUNCHER_UNKNOWN || lastEv <= 0L;
+            if (forceReset || gapTooLong || clockRollback) {
+                usageTracker.reset();
+                lastEv = 0L;
+            }
+
+            long fromWall;
+            if (needsBootstrap) {
+                if (!forceReset && lastBootstrapAttemptMonoMs > 0L
+                        && nowMono >= lastBootstrapAttemptMonoMs
+                        && nowMono - lastBootstrapAttemptMonoMs < USAGE_BOOTSTRAP_COOLDOWN_MS) {
+                    // Rate-limit 6-hour bootstrap scans when UsageEvents history is empty; scan recent 15 s instead.
+                    fromWall = nowWall - 15_000L;
+                } else {
+                    lastBootstrapAttemptMonoMs = nowMono;
+                    fromWall = nowWall - 6L * 60L * 60L * 1000L;
+                }
+            } else {
+                // Inclusive from lastEv so equal-ms transitions are never dropped; LauncherTracker deduplicates repeats.
+                fromWall = Math.max(nowWall - 120_000L, lastEv);
+            }
+
+            UsageEvents events = usm.queryEvents(fromWall, nowWall);
+            if (events == null) {
+                // Treat null UsageEvents as a failed sample so stale HOME expires cleanly rather than refreshing.
+                return;
+            }
+            UsageEvents.Event ev = new UsageEvents.Event();
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev);
+                int type = ev.getEventType();
+                if (type != TelemetryOverlayModel.LauncherTracker.EVENT_RESUMED
+                        && type != TelemetryOverlayModel.LauncherTracker.EVENT_PAUSED
+                        && type != TelemetryOverlayModel.LauncherTracker.EVENT_STOPPED) {
+                    continue;
+                }
+                String pkg = ev.getPackageName();
+                String cls = ev.getClassName();
+                usageTracker.applyEvent(type, pkg, cls, isHomeActivityOnWorker(ctx, pkg, cls), ev.getTimeStamp());
+            }
+            int nextState = usageTracker.state();
+            long doneMono = SystemClock.elapsedRealtime();
+            boolean published;
+            synchronized (USAGE_PUB_LOCK) {
+                published = myGen == usageGen;
+                if (published) {
+                    latestUsage = new UsageSnapshot(nextState, doneMono, true);
+                }
+            }
+            if (!published) return;
+            lastUsageSuccessMonoMs = doneMono;
+            if (nextState != lastWorkerLoggedState) {
+                lastWorkerLoggedState = nextState;
+                Diag.log("telemetry usage launcher state=" + nextState);
+            }
+            if (nextState != prev.state || !prev.permitted) {
+                sync(ctx);
+            }
+        } catch (Throwable ignored) {
+            // Do not refresh sampledAtMonoMs on failure so stale state expires cleanly to LAUNCHER_UNKNOWN.
+        }
+    }
+
+    /** Strictly lock-free, Binder-free UI-thread read of latest Launcher state (zero I/O on main thread). */
+    private static int readLauncherStateFast(Context app) {
+        if (appForeground) return TelemetryOverlayModel.LAUNCHER_OTHER;
+        int helperFg = Hotspot.helperLauncherState();
+        if (helperFg != TelemetryOverlayModel.LAUNCHER_UNKNOWN) {
+            usageUsedHelperLast = true;
+            return helperFg;
+        }
+        boolean switchedFromHelper = usageUsedHelperLast;
+        if (switchedFromHelper) {
+            usageUsedHelperLast = false;
+            invalidateUsageState();
+            scheduleUsagePoll(app, true);
+            return TelemetryOverlayModel.LAUNCHER_UNKNOWN;
+        }
+        UsageSnapshot us = latestUsage;
+        long nowMono = SystemClock.elapsedRealtime();
+        boolean fresh = us.permitted && us.sampledAtMonoMs > 0L
+                && nowMono >= us.sampledAtMonoMs && (nowMono - us.sampledAtMonoMs) <= USAGE_FRESH_MS;
+        if (!fresh) {
+            scheduleUsagePoll(app, false);
+            return TelemetryOverlayModel.LAUNCHER_UNKNOWN;
+        }
+        return us.state;
     }
 
     /** Grants overlay permission via ADB loopback when the vehicle data link is enabled. */
@@ -408,6 +762,8 @@ final class TelemetryOverlay {
     }
 
     static void shutdown() {
+        usageUsedHelperLast = false;
+        invalidateUsageState();
         preemptForSafety();
     }
 
@@ -460,17 +816,30 @@ final class TelemetryOverlay {
         boolean permitted = Settings.canDrawOverlays(app);
         boolean interactive = isScreenInteractive(app);
         boolean blindSpot = BlindSpot.isSuppressingOverlays() || Hotspot.isOemTurnCameraActive();
-        boolean reverse = Hotspot.isReverseGear();
+        boolean gearUnsafe = Hotspot.isGearUnsafeForOverlay(app);
         boolean autoHide = Prefs.telemetryAutoHideInApp(app);
+        int displayMode = Prefs.telemetryDisplayMode(app);
+
+        // Evaluate immediate safety & visibility gates BEFORE reading launcher state (zero blocking on safety path).
+        if (!enabled || !serviceRunning || !permitted || !interactive || blindSpot || gearUnsafe) {
+            RecorderService.telemetryOverlayVisible = false;
+            boolean immediate = !serviceRunning || !permitted || !interactive || blindSpot || gearUnsafe
+                    || motion == SharedMotionController.Mode.OFF;
+            if (immediate) hide();
+            else hideAnimated(motion);
+            return;
+        }
+
+        int launcherState = displayMode == TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY
+                ? readLauncherStateFast(app) : TelemetryOverlayModel.LAUNCHER_UNKNOWN;
 
         boolean want = TelemetryOverlayModel.shouldShow(
-                enabled, serviceRunning, permitted, interactive, appForeground, autoHide, blindSpot, reverse);
+                enabled, serviceRunning, permitted, interactive, appForeground, autoHide,
+                blindSpot, gearUnsafe, displayMode, launcherState);
 
         if (!want) {
             RecorderService.telemetryOverlayVisible = false;
-            boolean immediate = !serviceRunning || !permitted || !interactive || blindSpot || reverse
-                    || motion == SharedMotionController.Mode.OFF;
-            if (immediate) {
+            if (motion == SharedMotionController.Mode.OFF) {
                 hide();
             } else {
                 hideAnimated(motion);
@@ -530,6 +899,10 @@ final class TelemetryOverlay {
             }
             if (shownRequestedPreset != preset) {
                 shownRequestedPreset = preset;
+                refreshDrawer = true;
+            }
+            if (shownDisplayMode != displayMode) {
+                shownDisplayMode = displayMode;
                 refreshDrawer = true;
             }
             if (refreshDrawer && customizeShown) refreshCustomizeDrawer(app);
@@ -832,6 +1205,7 @@ final class TelemetryOverlay {
         layoutCards = null;
         layoutSchematics = null;
         layoutLabels = null;
+        displayModeChips = null;
         paletteSwatches = null;
         accentSwatches = null;
         customizeSizeLabel = null;
@@ -894,6 +1268,7 @@ final class TelemetryOverlay {
             shownOpacity = opacity;
             shownSizePct = sizePct;
             shownLayout = layout;
+            shownDisplayMode = Prefs.telemetryDisplayMode(ctx);
             shownMetrics = metrics;
             shownMetricsKey = TelemetryOverlayModel.serializeMetrics(metrics);
             shownMotion = motion;
@@ -911,18 +1286,52 @@ final class TelemetryOverlay {
             DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
             int statusBarH = safeTopInset(ctx);
 
-            boolean vertical = layout == TelemetryOverlayModel.LAYOUT_VERTICAL;
-            int vertPillW = Math.min(dp(ctx, 108 * pillScale), Math.max(dp(ctx, 84), dm.widthPixels - dp(ctx, 28)));
+            int maxAvailW = Math.max(dp(ctx, 200), dm.widthPixels - pad * 2 - dp(ctx, 8));
+            int maxAvailH = Math.max(dp(ctx, 160), dm.heightPixels - statusBarH - pad * 2 - dp(ctx, 12));
+
+            // Measure actual built pill using the wider rendered pixel width of live vs worst-case sample values
+            // so placeholders ("--") or narrow values never later expand past display bounds.
+            pillView = buildPill(ctx, p, surfaceColor, pillScale, layout, metrics);
+            if (pillValueViews != null) {
+                for (int i = 0; i < pillValueViews.length && i < metrics.size(); i++) {
+                    TextView tv = pillValueViews[i];
+                    if (tv != null) {
+                        TelemetryOverlayModel.Metric m = metrics.get(i);
+                        String liveVal = lastSnap != null ? TelemetryOverlayModel.pillValue(m, lastSnap) : "--";
+                        String maxVal = TelemetryOverlayModel.maxPillSample(m);
+                        float liveW = tv.getPaint().measureText(liveVal);
+                        float maxW = tv.getPaint().measureText(maxVal);
+                        tv.setText(liveW >= maxW ? liveVal : maxVal);
+                    }
+                }
+            }
+            pillView.measure(
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int measuredW = pillView.getMeasuredWidth();
+            int measuredH = pillView.getMeasuredHeight();
+            if (measuredW > maxAvailW || measuredH > maxAvailH) {
+                float wRatio = measuredW > maxAvailW ? (maxAvailW / (float) measuredW) : 1f;
+                float hRatio = measuredH > maxAvailH ? (maxAvailH / (float) measuredH) : 1f;
+                float fittedScale = Math.max(0.50f, pillScale * Math.min(wRatio, hRatio) * 0.96f);
+                pillView = buildPill(ctx, p, surfaceColor, fittedScale, layout, metrics);
+            } else if (pillValueViews != null && lastSnap != null) {
+                for (int i = 0; i < pillValueViews.length && i < metrics.size(); i++) {
+                    if (pillValueViews[i] != null) {
+                        pillValueViews[i].setText(TelemetryOverlayModel.pillValue(metrics.get(i), lastSnap));
+                    }
+                }
+            }
+
             int panelW = Math.min(dp(ctx, 344 * panelScale), Math.max(dp(ctx, 276), dm.widthPixels - dp(ctx, 24)));
             int maxBodyH = Math.max(dp(ctx, 180), dm.heightPixels - statusBarH - dp(ctx, 148));
-
-            pillView = buildPill(ctx, p, surfaceColor, pillScale, layout, metrics);
             panelContainer = buildPanelCard(ctx, p, surfaceColor, panelScale, panelW, maxBodyH);
 
             pillView.setVisibility(expanded ? View.GONE : View.VISIBLE);
             panelContainer.setVisibility(expanded ? View.VISIBLE : View.GONE);
-            // Explicit bounded widths prevent MATCH_PARENT dividers/rows from stretching across the display
-            root.addView(pillView, new FrameLayout.LayoutParams(vertical ? vertPillW : -2, -2));
+            // Pill uses WRAP_CONTENT in both orientations (no MATCH_PARENT children inside) so its
+            // border expands freely around live values at 75%-140%; panelContainer keeps bounded panelW.
+            root.addView(pillView, new FrameLayout.LayoutParams(-2, -2));
             root.addView(panelContainer, new FrameLayout.LayoutParams(panelW, -2));
 
             lp = new WindowManager.LayoutParams(
@@ -987,67 +1396,77 @@ final class TelemetryOverlay {
         pill.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         pill.setGravity(vertical ? Gravity.START : Gravity.CENTER_VERTICAL);
         if (vertical) {
-            pill.setPadding(dp(ctx, 11 * scale), dp(ctx, 9 * scale), dp(ctx, 11 * scale), dp(ctx, 9 * scale));
-            pill.setMinimumWidth(dp(ctx, 86 * scale));
+            pill.setPadding(dp(ctx, 12 * scale), dp(ctx, 10 * scale), dp(ctx, 13 * scale), dp(ctx, 10 * scale));
+            pill.setMinimumWidth(dp(ctx, 96 * scale));
+            // Use LinearLayout middle dividers instead of MATCH_PARENT views so WRAP_CONTENT never stretches full-screen
+            GradientDrawable vDiv = new GradientDrawable();
+            vDiv.setColor(p.divider);
+            vDiv.setSize(1, Math.max(1, dp(ctx, 0.75f)));
+            pill.setDividerDrawable(vDiv);
+            pill.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
         } else {
-            pill.setPadding(dp(ctx, 11 * scale), dp(ctx, 7.5f * scale), dp(ctx, 13 * scale), dp(ctx, 7.5f * scale));
+            pill.setPadding(dp(ctx, 13 * scale), dp(ctx, 8.5f * scale), dp(ctx, 15 * scale), dp(ctx, 8.5f * scale));
         }
         pillBg = surfaceBg(ctx, surfaceColor, p.hairline, 18 * scale, 0.85f);
         pill.setBackground(pillBg);
         pill.setElevation(dp(ctx, 4));
 
         if (vertical) {
-            // Slim vertical side-dock header: calm dot + compact EV mark
+            // Slim vertical side-dock header: calm dot + compact EV mark (WRAP_CONTENT so border expands cleanly)
             LinearLayout vHead = new LinearLayout(ctx);
             vHead.setOrientation(LinearLayout.HORIZONTAL);
             vHead.setGravity(Gravity.CENTER_VERTICAL);
+            vHead.setPadding(0, 0, 0, dp(ctx, 6 * scale));
             pillDot = new StatusDotView(ctx, p.accent);
             vHead.addView(pillDot, new LinearLayout.LayoutParams(dp(ctx, 10 * scale), dp(ctx, 10 * scale)));
             TextView evTag = text(ctx, "EV", 9.5f * scale, p.textTertiary, true);
-            evTag.setGravity(Gravity.END);
-            vHead.addView(evTag, new LinearLayout.LayoutParams(0, -2, 1f));
-            pill.addView(vHead, new LinearLayout.LayoutParams(-1, -2));
-            pill.addView(hairline(ctx, p.divider, 6 * scale, 6 * scale));
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(-2, -2);
+            elp.setMarginStart(dp(ctx, 8 * scale));
+            vHead.addView(evTag, elp);
+            pill.addView(vHead, new LinearLayout.LayoutParams(-2, -2));
         } else {
             pillDot = new StatusDotView(ctx, p.accent);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(ctx, 11 * scale), dp(ctx, 11 * scale));
-            dlp.setMarginEnd(dp(ctx, 8 * scale));
+            dlp.setMarginEnd(dp(ctx, 9 * scale));
             pill.addView(pillDot, dlp);
         }
 
         pillValueViews = new TextView[metrics.size()];
         for (int i = 0; i < metrics.size(); i++) {
-            if (i > 0) {
-                if (vertical) {
-                    pill.addView(hairline(ctx, p.divider, 6 * scale, 6 * scale));
-                } else {
-                    View sep = new View(ctx);
-                    sep.setBackgroundColor(p.divider);
-                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                            Math.max(1, dp(ctx, 0.75f)), dp(ctx, 22 * scale));
-                    slp.setMarginStart(dp(ctx, 9 * scale));
-                    slp.setMarginEnd(dp(ctx, 9 * scale));
-                    pill.addView(sep, slp);
-                }
+            if (!vertical && i > 0) {
+                View sep = new View(ctx);
+                sep.setBackgroundColor(p.divider);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        Math.max(1, dp(ctx, 0.75f)), dp(ctx, 24 * scale));
+                slp.setMarginStart(dp(ctx, 10 * scale));
+                slp.setMarginEnd(dp(ctx, 10 * scale));
+                pill.addView(sep, slp);
             }
             TelemetryOverlayModel.Metric m = metrics.get(i);
             LinearLayout cell = new LinearLayout(ctx);
             cell.setOrientation(LinearLayout.VERTICAL);
             cell.setGravity(Gravity.CENTER_VERTICAL);
+            if (vertical) {
+                int vPad = dp(ctx, 6 * scale);
+                cell.setPadding(0, vPad, 0, i == metrics.size() - 1 ? 0 : vPad);
+            }
 
+            // Explicit WRAP_CONTENT width is critical: default MATCH_PARENT on a vertical LinearLayout
+            // causes single-line TextView.checkForRelayout() to skip requestLayout() when text grows
+            // (e.g. "--" -> "≈22.4"), clipping live values instead of expanding the capsule border.
             TextView lbl = text(ctx, shortLabel(m), 9.5f * scale, p.textTertiary, false);
             lbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             lbl.setSingleLine(true);
             lbl.setLetterSpacing(0.02f);
-            cell.addView(lbl);
+            cell.addView(lbl, new LinearLayout.LayoutParams(-2, -2));
 
             TextView val = tabularText(ctx, "--", 14.5f * scale, p.textPrimary, true);
             val.setSingleLine(true);
-            val.setPadding(0, dp(ctx, 1.5f * scale), 0, 0);
-            cell.addView(val);
+            val.setPadding(0, dp(ctx, 2.5f * scale), dp(ctx, 2 * scale), 0);
+            cell.addView(val, new LinearLayout.LayoutParams(-2, -2));
             pillValueViews[i] = val;
 
-            pill.addView(cell, new LinearLayout.LayoutParams(vertical ? -1 : -2, -2));
+            pill.addView(cell, new LinearLayout.LayoutParams(-2, -2));
         }
 
         pill.setClickable(true);
@@ -1510,10 +1929,49 @@ final class TelemetryOverlay {
         customizeTabPages[1] = pageTheme;
         box.addView(pageTheme, new LinearLayout.LayoutParams(-1, -2));
 
-        // ---- TAB 2: Layout Schematics + Continuous Size & Opacity Sliders + Fixed % Chips ----
+        // ---- TAB 2: Display Scope + Layout Schematics + Continuous Size & Opacity Sliders ----
         LinearLayout pageSize = new LinearLayout(ctx);
         pageSize.setOrientation(LinearLayout.VERTICAL);
         pageSize.setPadding(0, dp(ctx, 9 * scale), 0, 0);
+
+        TextView dmLbl = text(ctx, L.t("Display mode"), 11f * scale, p.textTertiary, true);
+        dmLbl.setPadding(0, 0, 0, dp(ctx, 5 * scale));
+        pageSize.addView(dmLbl);
+
+        LinearLayout dmRow = new LinearLayout(ctx);
+        dmRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] dmNames = new String[]{L.t("Launcher only"), L.t("All apps")};
+        final int[] dmModes = new int[]{TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY, TelemetryOverlayModel.DISPLAY_ALL_APPS};
+        displayModeChips = new TextView[2];
+        for (int i = 0; i < 2; i++) {
+            final int mode = dmModes[i];
+            TextView ch = text(ctx, dmNames[i], 11f * scale, p.textSecondary, true);
+            ch.setGravity(Gravity.CENTER);
+            ch.setSingleLine(true);
+            ch.setEllipsize(TextUtils.TruncateAt.END);
+            ch.setPadding(dp(ctx, 6 * scale), dp(ctx, 6 * scale), dp(ctx, 6 * scale), dp(ctx, 6 * scale));
+            attachPressMotion(ch);
+            ch.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (Prefs.telemetryDisplayMode(ctx) != mode) {
+                        Prefs.setTelemetryDisplayMode(ctx, mode);
+                        if (mode == TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY
+                                && !canDetectLauncher(ctx) && !Prefs.linkEnabled(ctx)) {
+                            Toast.makeText(ctx, L.t("Allow usage access in Tweaks to detect Launcher"),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                        onDisplayModeChanged(ctx);
+                    }
+                }
+            });
+            displayModeChips[i] = ch;
+            LinearLayout.LayoutParams lpChip = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i > 0) lpChip.setMarginStart(dp(ctx, 6 * scale));
+            dmRow.addView(ch, lpChip);
+        }
+        LinearLayout.LayoutParams dmRowLp = new LinearLayout.LayoutParams(-1, -2);
+        dmRowLp.bottomMargin = dp(ctx, 8 * scale);
+        pageSize.addView(dmRow, dmRowLp);
 
         LinearLayout layRow = new LinearLayout(ctx);
         layRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1981,6 +2439,16 @@ final class TelemetryOverlay {
                         sel ? p.accent : p.textTertiary,
                         p.light ? 0xCCFFFFFF : 0xCC0E1624);
                 setColorIfChanged(layoutLabels[i], sel ? p.accent : p.textSecondary);
+            }
+        }
+        if (displayModeChips != null) {
+            int curMode = Prefs.telemetryDisplayMode(ctx);
+            int[] dmModes = new int[]{TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY, TelemetryOverlayModel.DISPLAY_ALL_APPS};
+            for (int i = 0; i < displayModeChips.length && i < dmModes.length; i++) {
+                boolean sel = curMode == dmModes[i];
+                setColorIfChanged(displayModeChips[i], sel ? p.accent : p.textSecondary);
+                displayModeChips[i].setBackground(surfaceBg(ctx, sel ? p.accentSoft : p.surfaceBtn,
+                        sel ? p.accent : 0, 8 * scale, sel ? 0.95f : 0f));
             }
         }
         TelemetryOverlayModel.ColorPreset curPreset = Prefs.telemetryPalette(ctx);

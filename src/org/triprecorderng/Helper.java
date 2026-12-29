@@ -29,7 +29,7 @@ import java.util.Locale;
  * cluster; the state read back, nan when unreadable).
  */
 public final class Helper {
-    static final String VERSION = "12";
+    static final String VERSION = "13";
     private static BydFrameworkVehicle vehicle;
     private static String bindError;
     private static String token;
@@ -37,6 +37,10 @@ public final class Helper {
     private static Object light;
     private static Object gearbox;
     private static Object panorama;
+    private static final Object FG_LOCK = new Object();
+    private static java.util.Set<String> cachedHomeComponents = java.util.Collections.emptySet();
+    private static java.util.Set<String> cachedHomePkgs = java.util.Collections.emptySet();
+    private static long homePkgsCachedAtMs;
 
     private Helper() {}
 
@@ -121,6 +125,8 @@ public final class Helper {
                     w.println(projection(line.charAt(5) - '0'));
                 } else if (line.equals("hotspot")) {
                     w.println(hotspotSnapshot());
+                } else if (line.equals("fg")) {
+                    w.println(foregroundSnapshot());
                 } else if (line.equals("exit")) {
                     w.println("bye");
                     System.exit(0);
@@ -188,6 +194,154 @@ public final class Helper {
                         android.util.Base64.NO_WRAP) : "-";
         return "h1 " + apState + " " + (iface.isEmpty() ? "-" : iface) + " " + (ip.isEmpty() ? "-" : ip)
                 + " " + tx + " " + rx + " " + clients + " " + open + " " + ssidB64 + " " + passB64;
+    }
+
+    /**
+     * Reads Display 0's topmost visible non-system stack via ActivityTaskManager (Android 10)
+     * or ActivityManager.getRunningTasks fallback with strict Display 0 verification.
+     * Uses its own FG_LOCK so ActivityTaskManager Binder calls never block turnSnapshot/projection.
+     * Returns "f1 <1=home|0=other|-1=unknown> <pkg>".
+     */
+    private static String foregroundSnapshot() {
+        synchronized (FG_LOCK) {
+            try {
+                refreshHomePackages();
+                // 1. Android 10 ActivityTaskManager.getService().getAllStackInfos()
+                try {
+                    Class<?> atmCls = Class.forName("android.app.ActivityTaskManager");
+                    Object svc = atmCls.getMethod("getService").invoke(null);
+                    if (svc != null) {
+                        @SuppressWarnings("unchecked")
+                        java.util.List<?> stacks = (java.util.List<?>) svc.getClass().getMethod("getAllStackInfos").invoke(svc);
+                        if (stacks != null) {
+                            boolean verifiedAnyDisplay0 = false;
+                            for (int i = 0; i < stacks.size(); i++) {
+                                Object st = stacks.get(i);
+                                if (st == null) continue;
+                                // Require explicit displayId & visible fields; never guess Display 0 on reflection failure
+                                boolean visible;
+                                int displayId;
+                                try {
+                                    visible = st.getClass().getField("visible").getBoolean(st);
+                                    displayId = st.getClass().getField("displayId").getInt(st);
+                                } catch (Throwable fieldErr) {
+                                    continue;
+                                }
+                                if (!visible || displayId != 0) continue;
+                                verifiedAnyDisplay0 = true;
+                                android.content.ComponentName top = null;
+                                try {
+                                    top = (android.content.ComponentName) st.getClass().getField("topActivity").get(st);
+                                } catch (Throwable ignored) {}
+                                String pkg = top != null ? top.getPackageName() : "";
+                                String cls = top != null ? top.getClassName() : "";
+                                if (pkg == null || pkg.isEmpty() || TelemetryOverlayModel.isSystemOverlayPackage(pkg)) continue;
+                                int actType = -1;
+                                try {
+                                    Object cfg = st.getClass().getField("configuration").get(st);
+                                    if (cfg != null) {
+                                        Object wcfg = cfg.getClass().getField("windowConfiguration").get(cfg);
+                                        if (wcfg != null) {
+                                            actType = ((Number) wcfg.getClass().getMethod("getActivityType").invoke(wcfg)).intValue();
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                                // Authoritative activityType takes precedence over package heuristics (prevents launcher settings -> HOME)
+                                boolean isHome = actType > 0
+                                        ? actType == 2
+                                        : isHomeComponentOrFallback(pkg, cls);
+                                return "f1 " + (isHome ? "1 " : "0 ") + pkg.replace(' ', '_');
+                            }
+                            if (verifiedAnyDisplay0) return "f1 -1 -";
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // fall through to Display-0-verified RunningTaskInfo fallback
+                }
+
+                // 2. Fallback: ActivityManager.getRunningTasks(5) with explicit Display 0 verification
+                android.app.ActivityManager am = (android.app.ActivityManager) sysCtx.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    @SuppressWarnings("deprecation")
+                    java.util.List<android.app.ActivityManager.RunningTaskInfo> tasks = am.getRunningTasks(5);
+                    if (tasks != null) {
+                        for (int i = 0; i < tasks.size(); i++) {
+                            android.app.ActivityManager.RunningTaskInfo ti = tasks.get(i);
+                            if (ti == null || ti.topActivity == null) continue;
+                            int displayId;
+                            try {
+                                displayId = ti.getClass().getField("displayId").getInt(ti);
+                            } catch (Throwable fieldErr) {
+                                // Cannot prove this task is on Display 0; do not misclassify ActivityView tasks
+                                return "f1 -1 -";
+                            }
+                            if (displayId != 0) continue;
+                            String pkg = ti.topActivity.getPackageName();
+                            String cls = ti.topActivity.getClassName();
+                            if (pkg == null || pkg.isEmpty() || TelemetryOverlayModel.isSystemOverlayPackage(pkg)) continue;
+                            int actType = -1;
+                            try {
+                                Object cfg = ti.getClass().getField("configuration").get(ti);
+                                if (cfg != null) {
+                                    Object wcfg = cfg.getClass().getField("windowConfiguration").get(cfg);
+                                    if (wcfg != null) {
+                                        actType = ((Number) wcfg.getClass().getMethod("getActivityType").invoke(wcfg)).intValue();
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                            boolean isHome = actType > 0
+                                    ? actType == 2
+                                    : isHomeComponentOrFallback(pkg, cls);
+                            return "f1 " + (isHome ? "1 " : "0 ") + pkg.replace(' ', '_');
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // unreadable
+            }
+            return "f1 -1 -";
+        }
+    }
+
+    private static boolean isHomeComponentOrFallback(String pkg, String cls) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (cls != null && !cls.isEmpty() && !cachedHomeComponents.isEmpty()) {
+            return cachedHomeComponents.contains(pkg + "/" + cls);
+        }
+        return cachedHomePkgs.contains(pkg) || TelemetryOverlayModel.isKnownLauncherPackage(pkg);
+    }
+
+    private static void refreshHomePackages() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (homePkgsCachedAtMs > 0L && now >= homePkgsCachedAtMs && now - homePkgsCachedAtMs < 60_000L) {
+            return;
+        }
+        java.util.Set<String> pkgs = new java.util.HashSet<String>();
+        java.util.Set<String> comps = new java.util.HashSet<String>();
+        try {
+            android.content.pm.PackageManager pm = sysCtx.getPackageManager();
+            if (pm != null) {
+                android.content.Intent homeIntent = new android.content.Intent(android.content.Intent.ACTION_MAIN);
+                homeIntent.addCategory(android.content.Intent.CATEGORY_HOME);
+                java.util.List<android.content.pm.ResolveInfo> list = pm.queryIntentActivities(homeIntent, 0);
+                if (list != null) {
+                    for (int i = 0; i < list.size(); i++) {
+                        android.content.pm.ResolveInfo ri = list.get(i);
+                        if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                            pkgs.add(ri.activityInfo.packageName);
+                            if (ri.activityInfo.name != null && !ri.activityInfo.name.isEmpty()) {
+                                comps.add(ri.activityInfo.packageName + "/" + ri.activityInfo.name);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // fallback to known BYD launcher list
+        }
+        cachedHomePkgs = pkgs;
+        cachedHomeComponents = comps;
+        homePkgsCachedAtMs = now;
     }
 
     /**

@@ -38,9 +38,13 @@ final class TweaksPage {
     private TextView telemetryState;
     private Kit.SwitchView telemetrySwitch;
     private Kit.Row telemetryAllowRow;
+    private Kit.Row telemetryUsageRow;
+    private TextView[] telemetryModeChips;
+    private TextView telemetryModeDesc;
     private Kit.Row telemetryMetricsRow;
     private Kit.Row telemetryColorRow;
     private Kit.Row telemetryStyleRow;
+    private Kit.Row telemetryAutoHideRow;
     private Kit.SwitchView telemetryAutoHideSwitch;
     private TextView hotspotState;
     private Kit.SwitchView hotspotSwitch;
@@ -275,6 +279,67 @@ final class TweaksPage {
         telemetryAllowRow.divider();
         card.addView(telemetryAllowRow.view, new LinearLayout.LayoutParams(-1, -2));
 
+        telemetryUsageRow = k.buttonRow(L.t("Needs usage access"),
+                L.t("Allow usage access so the window shows only on the Launcher and hides over other apps."),
+                L.t("Allow"), true);
+        telemetryUsageRow.onClick(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (Prefs.linkEnabled(c) && TelemetryOverlay.USAGE_PERM_ACTION.state != Tweaks.Action.FAILED) {
+                    TelemetryOverlay.allowUsagePermission(c);
+                } else {
+                    openUsageAccessSetting();
+                }
+                refresh();
+            }
+        });
+        telemetryUsageRow.divider();
+        card.addView(telemetryUsageRow.view, new LinearLayout.LayoutParams(-1, -2));
+
+        // 3-way Display mode selector: Launcher only | All apps | Hide
+        card.addView(k.line(16));
+        LinearLayout modeBox = k.column();
+        modeBox.setPadding(k.d(16), k.d(10), k.d(16), k.d(12));
+        modeBox.addView(k.label(L.t("Display mode"), 15, Kit.TEXT, Kit.BOLD));
+        telemetryModeDesc = k.label("", 12.5f, Kit.MUTED, Kit.MEDIUM);
+        telemetryModeDesc.setPadding(0, k.d(2), 0, k.d(8));
+        modeBox.addView(telemetryModeDesc);
+        LinearLayout modeRow = k.row();
+        String[] modeLabels = new String[]{L.t("Launcher only"), L.t("All apps"), L.t("Hide")};
+        telemetryModeChips = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView ch = k.label(modeLabels[i], 13, Kit.SOFT, Kit.BOLD);
+            ch.setGravity(Gravity.CENTER);
+            ch.setSingleLine(true);
+            ch.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            ch.setPadding(k.d(8), 0, k.d(8), 0);
+            ch.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (idx == 2) {
+                        Prefs.setTelemetryFloating(c, false);
+                        Hotspot.onTelemetryToggleChanged(c, false);
+                        TelemetryOverlay.sync(c);
+                    } else {
+                        int targetMode = idx == 0
+                                ? TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY
+                                : TelemetryOverlayModel.DISPLAY_ALL_APPS;
+                        Prefs.setTelemetryDisplayMode(c, targetMode);
+                        Prefs.setTelemetryFloating(c, true);
+                        Hotspot.onTelemetryToggleChanged(c, true);
+                        // Wake helper fg watcher first; never silently run appops GET_USAGE_STATS without explicit tap.
+                        TelemetryOverlay.onDisplayModeChanged(c);
+                    }
+                    refresh();
+                }
+            });
+            telemetryModeChips[i] = ch;
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, k.d(36), 1f);
+            if (i > 0) mlp.setMarginStart(k.d(8));
+            modeRow.addView(ch, mlp);
+        }
+        modeBox.addView(modeRow, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(modeBox, new LinearLayout.LayoutParams(-1, -2));
+
         telemetryMetricsRow = k.buttonRow(L.t("Displayed metrics"), "", L.t("Customize"), false);
         telemetryMetricsRow.onClick(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -303,30 +368,46 @@ final class TweaksPage {
         card.addView(telemetryStyleRow.view, new LinearLayout.LayoutParams(-1, -2));
 
         telemetryAutoHideSwitch = new Kit.SwitchView(c);
-        Kit.Row hideRow = k.switchRow(L.t("Hide inside EV TripLog"),
+        telemetryAutoHideRow = k.switchRow(L.t("Hide inside EV TripLog"),
                 L.t("Automatically hides while viewing EV TripLog and reappears over other apps."),
                 telemetryAutoHideSwitch, true);
-        hideRow.onClick(new View.OnClickListener() {
+        telemetryAutoHideRow.onClick(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Prefs.setTelemetryAutoHideInApp(c, !Prefs.telemetryAutoHideInApp(c));
                 TelemetryOverlay.sync(c);
                 refresh();
             }
         });
-        hideRow.divider();
-        card.addView(hideRow.view, new LinearLayout.LayoutParams(-1, -2));
+        telemetryAutoHideRow.divider();
+        card.addView(telemetryAutoHideRow.view, new LinearLayout.LayoutParams(-1, -2));
 
         return card;
     }
 
     private void showTelemetryMetricsDialog() {
         final android.app.Dialog[] ref = new android.app.Dialog[1];
-        final LinearLayout panel = kitDialogPanel();
+        android.util.DisplayMetrics dm = c.getResources().getDisplayMetrics();
+        int statusBarRes = c.getResources().getIdentifier("status_bar_height", "dimen", "android");
+        int statusBarH = statusBarRes > 0 ? c.getResources().getDimensionPixelSize(statusBarRes) : Ui.dp(c, 28);
+        final int availDialogH = Math.max(Ui.dp(c, 260), dm.heightPixels - statusBarH - Ui.dp(c, 52));
+
+        // Bound overall dialog panel height so the pinned Reset/Done footer can never clip on short screens or large fonts
+        final LinearLayout panel = new LinearLayout(c) {
+            @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int hMode = MeasureSpec.getMode(heightMeasureSpec);
+                int hSize = MeasureSpec.getSize(heightMeasureSpec);
+                int capped = hMode == MeasureSpec.UNSPECIFIED ? availDialogH : Math.min(hSize, availDialogH);
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(capped, MeasureSpec.AT_MOST));
+            }
+        };
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.stroke(Kit.LINE, Kit.SHEET, 20 * k.scale, c));
+        panel.setPadding(k.d(20), k.d(14), k.d(20), k.d(14));
 
         LinearLayout head = k.row();
-        head.addView(k.label(L.t("Displayed metrics"), 18, Kit.TEXT, Kit.BOLD));
-        final TextView countBadge = k.label("", 12.5f, Kit.ACCENT, Kit.BOLD);
-        countBadge.setPadding(k.d(10), k.d(4), k.d(10), k.d(4));
+        head.addView(k.label(L.t("Displayed metrics"), 17, Kit.TEXT, Kit.BOLD));
+        final TextView countBadge = k.label("", 12, Kit.ACCENT, Kit.BOLD);
+        countBadge.setPadding(k.d(9), k.d(3), k.d(9), k.d(3));
         countBadge.setBackground(Ui.round(Kit.ACCENT_SOFT, 12 * k.scale, c));
         LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(-2, -2);
         cblp.setMarginStart(k.d(10));
@@ -334,23 +415,23 @@ final class TweaksPage {
         head.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
 
         FrameLayout close = new FrameLayout(c);
-        close.setBackground(Ui.round(Kit.NEUTRAL_BG, 20 * k.scale, c));
+        close.setBackground(Ui.round(Kit.NEUTRAL_BG, 18 * k.scale, c));
         close.addView(new Kit.IconView(c, Kit.IconView.CLOSE, Kit.SOFT),
-                new FrameLayout.LayoutParams(k.d(16), k.d(16), Gravity.CENTER));
+                new FrameLayout.LayoutParams(k.d(15), k.d(15), Gravity.CENTER));
         close.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
-        head.addView(close, new LinearLayout.LayoutParams(k.d(38), k.d(38)));
+        head.addView(close, new LinearLayout.LayoutParams(k.d(34), k.d(34)));
         panel.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
         // Top interactive live capsule preview & 1..6 reorder strip (drag OR two-tap swap OR quick arrows)
         LinearLayout orderCard = k.column();
         orderCard.setBackground(Ui.stroke(Kit.LINE, Kit.CODE, 14 * k.scale, c));
-        orderCard.setPadding(k.d(12), k.d(10), k.d(12), k.d(12));
+        orderCard.setPadding(k.d(10), k.d(7), k.d(10), k.d(8));
         orderCard.setClipChildren(false);
         orderCard.setClipToPadding(false);
 
         LinearLayout orderBar = k.row();
-        orderBar.setMinimumHeight(k.d(30));
-        final TextView orderHint = k.label(L.t("Drag or tap 2 items to reorder"), 12, Kit.MUTED, Kit.MEDIUM);
+        orderBar.setMinimumHeight(k.d(26));
+        final TextView orderHint = k.label(L.t("Drag or tap 2 items to reorder"), 11.5f, Kit.MUTED, Kit.MEDIUM);
         orderHint.setSingleLine(true);
         orderHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
         orderBar.addView(orderHint, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -362,20 +443,29 @@ final class TweaksPage {
 
         final LinearLayout orderStrip = k.row();
         orderStrip.setGravity(Gravity.CENTER_VERTICAL);
-        orderCard.addView(orderStrip, k.gap(-1, -2, 0, 8));
-        panel.addView(orderCard, k.gap(-1, -2, 0, 10));
+        orderCard.addView(orderStrip, k.gap(-1, -2, 0, 5));
+        panel.addView(orderCard, k.gap(-1, -2, 0, 8));
 
-        // 3-column visual metric card grid inside a bounded ScrollView (updates in place, zero scroll jump)
-        final int maxH = Math.min(k.d(316), (int) (c.getResources().getDisplayMetrics().heightPixels * 0.48f));
+        // Responsive column count derived from minimum usable card width so labels never squish on narrow screens
+        int dialogW = Math.min(k.d(780), dm.widthPixels - Ui.dp(c, 36));
+        int gridInnerW = Math.max(0, dialogW - k.d(40));
+        final int cols = Math.max(1, Math.min(4, gridInnerW / Math.max(1, k.d(172))));
+        final boolean compactOrderBar = availDialogH < k.d(300);
+
+        // Weighted bounded ScrollView respects incoming parent constraints so footer is always 100% visible
+        final int maxScrollH = Math.max(Ui.dp(c, 72), Math.min(k.d(206), availDialogH - k.d(compactOrderBar ? 170 : 210)));
         ScrollView scroll = new ScrollView(c) {
             @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST));
+                int hMode = MeasureSpec.getMode(heightMeasureSpec);
+                int hSize = MeasureSpec.getSize(heightMeasureSpec);
+                int cap = hMode == MeasureSpec.UNSPECIFIED ? maxScrollH : Math.min(hSize, maxScrollH);
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(Math.max(0, cap), MeasureSpec.AT_MOST));
             }
         };
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout grid = k.column();
         scroll.addView(grid, new ViewGroup.LayoutParams(-1, -2));
-        panel.addView(scroll, k.gap(-1, -2, 0, 10));
+        panel.addView(scroll, k.gap(-1, -2, 1f, 8));
 
         final TelemetryOverlayModel.Metric[] all = TelemetryOverlayModel.Metric.values();
         final LinearLayout[] cardViews = new LinearLayout[all.length];
@@ -387,46 +477,45 @@ final class TweaksPage {
         final int[] pickedIdx = new int[]{-1};
         final Runnable[] renderRef = new Runnable[1];
 
-        final int cols = 3;
         LinearLayout curRow = null;
         for (int i = 0; i < all.length; i++) {
             final TelemetryOverlayModel.Metric m = all[i];
             if (i % cols == 0) {
                 curRow = k.row();
-                grid.addView(curRow, k.gap(-1, -2, 0, i == 0 ? 0 : 8));
+                grid.addView(curRow, k.gap(-1, -2, 0, i == 0 ? 0 : 6));
             }
 
             LinearLayout card = k.row();
             card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setPadding(k.d(10), k.d(9), k.d(10), k.d(9));
-            card.setMinimumHeight(k.d(58));
+            card.setPadding(k.d(8), k.d(6), k.d(8), k.d(6));
+            card.setMinimumHeight(k.d(50));
 
             FrameLayout icBox = new FrameLayout(c);
             TelemetryIcons.MetricIconView ic = new TelemetryIcons.MetricIconView(c, m, Kit.SOFT);
-            icBox.addView(ic, new FrameLayout.LayoutParams(k.d(20), k.d(20), Gravity.CENTER));
-            card.addView(icBox, new LinearLayout.LayoutParams(k.d(36), k.d(36)));
+            icBox.addView(ic, new FrameLayout.LayoutParams(k.d(18), k.d(18), Gravity.CENTER));
+            card.addView(icBox, new LinearLayout.LayoutParams(k.d(30), k.d(30)));
 
             LinearLayout txt = k.column();
-            TextView nm = k.label(TelemetryOverlay.metricLabel(m), 13, Kit.TEXT, Kit.BOLD);
+            TextView nm = k.label(TelemetryOverlay.metricLabel(m), 12, Kit.TEXT, Kit.BOLD);
             nm.setSingleLine(true);
             nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
             txt.addView(nm);
 
-            TextView smp = k.label(TelemetryIcons.sampleValue(m), 11.5f, Kit.MUTED, Kit.MEDIUM);
+            TextView smp = k.label(TelemetryIcons.sampleValue(m), 11, Kit.MUTED, Kit.MEDIUM);
             smp.setFontFeatureSettings("tnum");
             smp.setSingleLine(true);
             smp.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            smp.setPadding(0, k.d(2), 0, 0);
+            smp.setPadding(0, k.d(1), 0, 0);
             txt.addView(smp);
 
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
-            tlp.setMarginStart(k.d(10));
-            tlp.setMarginEnd(k.d(6));
+            tlp.setMarginStart(k.d(8));
+            tlp.setMarginEnd(k.d(4));
             card.addView(txt, tlp);
 
-            TextView badge = k.label("+", 12, Kit.MUTED, Kit.BOLD);
+            TextView badge = k.label("+", 11, Kit.MUTED, Kit.BOLD);
             badge.setGravity(Gravity.CENTER);
-            card.addView(badge, new LinearLayout.LayoutParams(k.d(24), k.d(24)));
+            card.addView(badge, new LinearLayout.LayoutParams(k.d(22), k.d(22)));
 
             card.setOnClickListener(v -> {
                 java.util.List<TelemetryOverlayModel.Metric> cur = Prefs.telemetryMetrics(c);
@@ -456,14 +545,14 @@ final class TweaksPage {
             rankBadges[i] = badge;
 
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
-            if (i % cols != 0) clp.setMarginStart(k.d(8));
+            if (i % cols != 0) clp.setMarginStart(k.d(7));
             curRow.addView(card, clp);
         }
         if (curRow != null && all.length % cols != 0) {
             int rem = cols - (all.length % cols);
             for (int r = 0; r < rem; r++) {
                 LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, 1, 1f);
-                sp.setMarginStart(k.d(8));
+                sp.setMarginStart(k.d(7));
                 curRow.addView(new View(c), sp);
             }
         }
@@ -542,7 +631,7 @@ final class TweaksPage {
 
             TelemetryIcons.OrderStrip.Style ost = new TelemetryIcons.OrderStrip.Style(
                     Kit.CARD, Kit.LINE, Kit.ACCENT_SOFT, Kit.ACCENT,
-                    Kit.TEXT, Kit.MUTED, k.scale, true);
+                    Kit.TEXT, Kit.MUTED, k.scale * (compactOrderBar ? 0.80f : 0.88f), !compactOrderBar);
             TelemetryIcons.OrderStrip.populate(c, orderStrip, selected, pickedIdx[0], ost,
                     new TelemetryIcons.OrderStrip.Listener() {
                         @Override public void onMove(int fromIdx, int toIdx) {
@@ -602,17 +691,17 @@ final class TweaksPage {
             renderRef[0].run();
             refresh();
         });
-        btns.addView(resetBtn, new LinearLayout.LayoutParams(-2, k.d(40)));
+        btns.addView(resetBtn, new LinearLayout.LayoutParams(-2, k.d(38)));
 
         TextView doneBtn = k.pill(L.t("Done"), true);
         doneBtn.setPadding(k.d(22), 0, k.d(22), 0);
-        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-2, k.d(40));
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-2, k.d(38));
         olp.setMarginStart(k.d(10));
         doneBtn.setOnClickListener(v -> { if (ref[0] != null) ref[0].dismiss(); });
         btns.addView(doneBtn, olp);
-        panel.addView(btns, k.gap(-1, -2, 0, 12));
+        panel.addView(btns, k.gap(-1, -2, 0, 10));
 
-        ref[0] = showKitDialog(panel, 760);
+        ref[0] = showKitDialog(panel, 780);
     }
 
     private void showTelemetryColorDialog() {
@@ -1388,6 +1477,27 @@ final class TweaksPage {
             c.startActivity(i);
         } catch (Throwable ignored) {
             host.openSetting();
+        }
+    }
+
+    private void openUsageAccessSetting() {
+        try {
+            android.content.Intent i = new android.content.Intent(
+                    android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                    android.net.Uri.parse("package:" + c.getPackageName()));
+            c.startActivity(i);
+            return;
+        } catch (Throwable ignored) {
+            // some ROMs reject package URI on usage access settings
+        }
+        try {
+            c.startActivity(new android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS));
+        } catch (Throwable ignored) {
+            try {
+                c.startActivity(new android.content.Intent(android.provider.Settings.ACTION_SETTINGS));
+            } catch (Throwable ignored2) {
+                host.openSetting();
+            }
         }
     }
 
@@ -2438,6 +2548,10 @@ final class TweaksPage {
     private void refreshTelemetryFloat() {
         boolean on = Prefs.telemetryFloating(c);
         boolean permitted = TelemetryOverlay.canDrawOverlay(c);
+        int displayMode = Prefs.telemetryDisplayMode(c);
+        boolean launcherOnly = displayMode == TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY;
+        boolean canDetectLauncher = TelemetryOverlay.canDetectLauncher(c);
+
         telemetrySwitch.setOn(on);
         if (!on) {
             telemetryState.setText(L.t("Off"));
@@ -2445,13 +2559,31 @@ final class TweaksPage {
         } else if (!permitted) {
             telemetryState.setText(L.t("Needs overlay permission"));
             telemetryState.setTextColor(Kit.AMBER);
+        } else if (launcherOnly && !canDetectLauncher) {
+            telemetryState.setText(L.t("Needs usage access"));
+            telemetryState.setTextColor(Kit.AMBER);
         } else if (!RecorderService.live.running) {
             telemetryState.setText(L.t("Service stopped"));
             telemetryState.setTextColor(Kit.AMBER);
-        } else if (Hotspot.isReverseGear() || BlindSpot.isSuppressingOverlays()
+        } else if (Hotspot.isGearUnsafeForOverlay(c) || BlindSpot.isSuppressingOverlays()
                 || Hotspot.isOemTurnCameraActive()) {
             telemetryState.setText(L.t("Hidden for camera safety"));
             telemetryState.setTextColor(Kit.AMBER);
+        } else if (launcherOnly) {
+            if (!Prefs.linkEnabled(c)) {
+                telemetryState.setText(L.t("Active on Launcher — camera auto-hide needs Vehicle data link"));
+                telemetryState.setTextColor(Kit.AMBER);
+            } else if (TelemetryOverlay.isShowing()) {
+                telemetryState.setText(Hotspot.isGearSensorLive()
+                        ? L.t("Showing on Launcher")
+                        : L.t("Showing on Launcher — waiting for gear/camera link"));
+                telemetryState.setTextColor(Kit.ACCENT);
+            } else {
+                telemetryState.setText(Hotspot.isGearSensorLive()
+                        ? L.t("Active — shown on Launcher only")
+                        : L.t("Active on Launcher — waiting for gear/camera link"));
+                telemetryState.setTextColor(Kit.ACCENT);
+            }
         } else if (!Prefs.linkEnabled(c)) {
             if (TelemetryOverlay.isShowing()) {
                 telemetryState.setText(L.t("Showing now — camera auto-hide needs Vehicle data link"));
@@ -2486,6 +2618,28 @@ final class TweaksPage {
                 ? TelemetryOverlay.PERM_ACTION.detail
                 : L.t("Allow drawing over other apps so the floating telemetry window can appear."));
 
+        telemetryUsageRow.setVisible(on && launcherOnly && !canDetectLauncher);
+        TextView usagePill = (TextView) telemetryUsageRow.control;
+        usagePill.setText(TelemetryOverlay.USAGE_PERM_ACTION.state == Tweaks.Action.BUSY ? L.t("Allowing...")
+                : TelemetryOverlay.USAGE_PERM_ACTION.state == Tweaks.Action.FAILED ? L.t("Open settings")
+                : L.t("Allow"));
+        telemetryUsageRow.setDesc(TelemetryOverlay.USAGE_PERM_ACTION.state == Tweaks.Action.FAILED
+                ? L.t("Open Usage access settings and turn on EV TripLog to detect the Launcher.")
+                : L.t("Allow usage access so the window shows only on the Launcher and hides over other apps."));
+
+        int activeModeChip = !on ? 2 : (launcherOnly ? 0 : 1);
+        for (int i = 0; i < telemetryModeChips.length; i++) {
+            boolean sel = i == activeModeChip;
+            telemetryModeChips[i].setTextColor(sel ? Kit.ON_ACCENT : Kit.SOFT);
+            telemetryModeChips[i].setBackground(sel
+                    ? Ui.round(Kit.ACCENT, 16 * k.scale, c)
+                    : Ui.stroke(Kit.LINE, Kit.NEUTRAL_BG, 16 * k.scale, c));
+        }
+        telemetryModeDesc.setText(!on ? L.t("Floating telemetry is hidden.")
+                : launcherOnly ? L.t("Shows only on the car's Launcher (Home screen) and hides automatically over other apps.")
+                : Prefs.telemetryAutoHideInApp(c) ? L.t("Shows over other apps (hidden inside EV TripLog).")
+                : L.t("Shows over all apps on screen."));
+
         java.util.List<TelemetryOverlayModel.Metric> selected = Prefs.telemetryMetrics(c);
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < selected.size(); i++) {
@@ -2501,6 +2655,7 @@ final class TweaksPage {
         telemetryStyleRow.setDesc(TelemetryOverlay.layoutName(Prefs.telemetryLayout(c))
                 + " · " + L.t("Size") + " " + Prefs.telemetrySizePct(c) + "%"
                 + " · " + L.t("Opacity") + " " + Prefs.telemetryOpacity(c) + "%");
+        telemetryAutoHideRow.setVisible(!launcherOnly);
         telemetryAutoHideSwitch.setOn(Prefs.telemetryAutoHideInApp(c));
     }
 
