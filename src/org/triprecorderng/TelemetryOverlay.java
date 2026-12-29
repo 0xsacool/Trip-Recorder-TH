@@ -563,9 +563,14 @@ final class TelemetryOverlay {
                     for (int i = 0; i < list.size(); i++) {
                         ResolveInfo ri = list.get(i);
                         if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null) {
-                            pkgs.add(ri.activityInfo.packageName);
+                            String pn = ri.activityInfo.packageName;
+                            pkgs.add(pn);
                             if (ri.activityInfo.name != null && !ri.activityInfo.name.isEmpty()) {
-                                comps.add(ri.activityInfo.packageName + "/" + ri.activityInfo.name);
+                                comps.add(pn + "/" + ri.activityInfo.name);
+                            }
+                            if (ri.activityInfo.targetActivity != null && !ri.activityInfo.targetActivity.isEmpty()) {
+                                String ta = ri.activityInfo.targetActivity;
+                                comps.add(pn + "/" + (ta.startsWith(".") ? pn + ta : ta));
                             }
                         }
                     }
@@ -581,9 +586,10 @@ final class TelemetryOverlay {
 
     private static boolean isHomeActivityOnWorker(Context ctx, String pkg, String cls) {
         if (pkg == null || pkg.isEmpty()) return false;
+        if (TelemetryOverlayModel.isLauncherSubScreen(cls)) return false;
         refreshHomeComponentsOnWorker(ctx);
-        if (cls != null && !cls.isEmpty() && !cachedHomeComponents.isEmpty()) {
-            return cachedHomeComponents.contains(pkg + "/" + cls);
+        if (cls != null && !cls.isEmpty() && cachedHomeComponents.contains(pkg + "/" + cls)) {
+            return true;
         }
         return cachedHomePkgs.contains(pkg) || TelemetryOverlayModel.isKnownLauncherPackage(pkg);
     }
@@ -816,14 +822,14 @@ final class TelemetryOverlay {
         boolean permitted = Settings.canDrawOverlays(app);
         boolean interactive = isScreenInteractive(app);
         boolean blindSpot = BlindSpot.isSuppressingOverlays() || Hotspot.isOemTurnCameraActive();
-        boolean gearUnsafe = Hotspot.isGearUnsafeForOverlay(app);
+        boolean reverse = Hotspot.isReverseGear();
         boolean autoHide = Prefs.telemetryAutoHideInApp(app);
         int displayMode = Prefs.telemetryDisplayMode(app);
 
         // Evaluate immediate safety & visibility gates BEFORE reading launcher state (zero blocking on safety path).
-        if (!enabled || !serviceRunning || !permitted || !interactive || blindSpot || gearUnsafe) {
+        if (!enabled || !serviceRunning || !permitted || !interactive || blindSpot || reverse) {
             RecorderService.telemetryOverlayVisible = false;
-            boolean immediate = !serviceRunning || !permitted || !interactive || blindSpot || gearUnsafe
+            boolean immediate = !serviceRunning || !permitted || !interactive || blindSpot || reverse
                     || motion == SharedMotionController.Mode.OFF;
             if (immediate) hide();
             else hideAnimated(motion);
@@ -835,7 +841,7 @@ final class TelemetryOverlay {
 
         boolean want = TelemetryOverlayModel.shouldShow(
                 enabled, serviceRunning, permitted, interactive, appForeground, autoHide,
-                blindSpot, gearUnsafe, displayMode, launcherState);
+                blindSpot, reverse, displayMode, launcherState);
 
         if (!want) {
             RecorderService.telemetryOverlayVisible = false;
@@ -1955,8 +1961,9 @@ final class TelemetryOverlay {
                 @Override public void onClick(View v) {
                     if (Prefs.telemetryDisplayMode(ctx) != mode) {
                         Prefs.setTelemetryDisplayMode(ctx, mode);
+                        boolean helperRunning = "BYD API via helper".equals(RecorderService.live.vehicle);
                         if (mode == TelemetryOverlayModel.DISPLAY_LAUNCHER_ONLY
-                                && !canDetectLauncher(ctx) && !Prefs.linkEnabled(ctx)) {
+                                && !canDetectLauncher(ctx) && !(Prefs.linkEnabled(ctx) && helperRunning)) {
                             Toast.makeText(ctx, L.t("Allow usage access in Tweaks to detect Launcher"),
                                     Toast.LENGTH_LONG).show();
                         }

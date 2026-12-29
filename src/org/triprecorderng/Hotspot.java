@@ -120,9 +120,6 @@ final class Hotspot {
     private static volatile boolean reverseGear;
     private static int lastKnownGear = -1;
     private static long lastGearReadMs;
-    private static boolean safetyHelperConnected;
-    private static boolean everConnectedSafetyHelper;
-    private static boolean everHadLiveGear;
     private static int helperLauncherState = TelemetryOverlayModel.LAUNCHER_UNKNOWN;
     private static long helperLauncherReadMs;
     private static final long FG_FRESH_MS = 2500L;
@@ -155,6 +152,7 @@ final class Hotspot {
     private static Object directGearbox;
     private static Method directGearMethod;
     private static boolean directGearUnavailable;
+    private static boolean directGearSentinelLogged;
 
     private interface WorkerTask {
         void run(Context ctx, HelperLink link, int myGen);
@@ -164,30 +162,6 @@ final class Hotspot {
 
     static boolean isReverseGear() {
         return reverseGear;
-    }
-
-    /**
-     * Fail-safe fresh-gear gate for overlays:
-     *  - Always true while reverseGear is latched.
-     *  - When Vehicle data link is actively connected (or delivered live gear in this session),
-     *    requires a fresh confirmed non-reverse gear reading (protects cold connect & mid-drive dropouts).
-     *  - When ADB helper has never connected in this session (e.g. debugging off on head unit),
-     *    avoids permanently blocking the overlay while Tweaks shows the waiting-for-link notice.
-     */
-    static boolean isGearUnsafeForOverlay(Context ctx) {
-        if (reverseGear) return true;
-        boolean linkEnabled = ctx != null && Prefs.linkEnabled(ctx);
-        if (!linkEnabled) return false;
-        int g;
-        long ts;
-        boolean enforce;
-        synchronized (SAFETY_LOCK) {
-            g = lastKnownGear;
-            ts = lastGearReadMs;
-            enforce = safetyHelperConnected || everConnectedSafetyHelper || everHadLiveGear;
-        }
-        if (!enforce) return false;
-        return TelemetryOverlayModel.isGearUnsafeForOverlay(true, g, ts, SystemClock.elapsedRealtime(), GEAR_FRESH_MS);
     }
 
     /** True when the safety watcher currently has a fresh live gear reading (from helper or direct BYD API). */
@@ -233,7 +207,14 @@ final class Hotspot {
             }
             Object r = directGearMethod.invoke(directGearbox);
             int g = r instanceof Number ? ((Number) r).intValue() : -1;
-            return TelemetryOverlayModel.isValidGear(g) ? g : -1;
+            if (!TelemetryOverlayModel.isValidGear(g)) {
+                if (!directGearSentinelLogged && g != -1) {
+                    directGearSentinelLogged = true;
+                    Diag.log("overlay safety: direct gear sentinel=" + g);
+                }
+                return -1;
+            }
+            return g;
         } catch (Throwable ignored) {
             directGearUnavailable = true;
             directGearbox = null;
@@ -448,9 +429,6 @@ final class Hotspot {
             reverseGear = false;
             lastKnownGear = -1;
             lastGearReadMs = 0L;
-            safetyHelperConnected = false;
-            everConnectedSafetyHelper = false;
-            everHadLiveGear = false;
             oemCamState = TelemetryOverlayModel.OemCameraState.IDLE;
             oemImageSetting = ImageSetting.UNKNOWN;
             oemImageSettingReadAtMs = 0L;
@@ -929,17 +907,10 @@ final class Hotspot {
                     boolean wasSuppressed = false;
                     synchronized (SAFETY_LOCK) {
                         if (myGen != serviceGen) break;
-                        boolean wasUnsafe = TelemetryOverlayModel.isGearUnsafeForOverlay(
-                                linkEnabled, lastKnownGear, lastGearReadMs, nowMono, GEAR_FRESH_MS);
-                        wasSuppressed = reverseGear || wasUnsafe || oemCamState.hasHoldOrActive();
+                        wasSuppressed = reverseGear || oemCamState.hasHoldOrActive();
                         reverseGear = false;
                         lastKnownGear = -1;
                         lastGearReadMs = 0L;
-                        safetyHelperConnected = false;
-                        if (!linkEnabled) {
-                            everConnectedSafetyHelper = false;
-                            everHadLiveGear = false;
-                        }
                         // Preserve any outstanding post-camera hold while link stays enabled so
                         // toggling overlays off and back on during the 2.2 s hold stays suppressed.
                         oemCamState = oemCamState.clearWatching(nowMono, linkEnabled, OEM_CAMERA_HOLD_MS);
@@ -965,20 +936,6 @@ final class Hotspot {
                 }
 
                 boolean linkConn = safetyLink.connected();
-                boolean firstConnectPendingGear = false;
-                if (linkConn) {
-                    synchronized (SAFETY_LOCK) {
-                        if (myGen != serviceGen) break;
-                        boolean wasEnforced = safetyHelperConnected || everConnectedSafetyHelper || everHadLiveGear;
-                        safetyHelperConnected = true;
-                        everConnectedSafetyHelper = true;
-                        firstConnectPendingGear = !wasEnforced;
-                    }
-                    if (firstConnectPendingGear) {
-                        // Fail-safe: suppress immediately once helper connects until first confirmed non-reverse gear arrives
-                        TelemetryOverlay.preemptForSafety();
-                    }
-                }
                 int turnSig = -1;
                 int gear = -1;
                 boolean readOk = false;
@@ -1016,8 +973,6 @@ final class Hotspot {
                 boolean nextReverse;
                 boolean wasOemSuppressed;
                 boolean nowOemCam;
-                boolean wasGearUnsafe;
-                boolean nowGearUnsafe;
                 boolean needSettingRefresh = false;
                 boolean forceSettingRefresh = false;
                 synchronized (SAFETY_LOCK) {
@@ -1025,20 +980,14 @@ final class Hotspot {
                     wasReverse = reverseGear;
                     TelemetryOverlayModel.OemCameraState prevCam = oemCamState;
                     wasOemSuppressed = prevCam.hasHoldOrActive();
-                    boolean prevEnforce = safetyHelperConnected || everConnectedSafetyHelper || everHadLiveGear;
-                    wasGearUnsafe = wasReverse || (prevEnforce
-                            && TelemetryOverlayModel.isGearUnsafeForOverlay(
-                                    linkEnabled, lastKnownGear, lastGearReadMs, readMono, GEAR_FRESH_MS));
 
                     if (TelemetryOverlayModel.isValidGear(gear)) {
                         lastKnownGear = gear;
                         lastGearReadMs = readMono;
-                        everHadLiveGear = true;
                     } else {
                         if (lastKnownGear != 2) lastKnownGear = -1;
                         lastGearReadMs = 0L;
                     }
-                    safetyHelperConnected = linkConn;
 
                     int effectiveSetting = TelemetryOverlayModel.OEM_CAM_UNKNOWN;
                     if (readOk) {
@@ -1071,10 +1020,6 @@ final class Hotspot {
                             wasReverse, gear, gear > 0 || (linkConn && readOk), linkEnabled, watchOverlays);
                     reverseGear = nextReverse;
                     nowOemCam = nextCam.isSuppressed(readMono);
-                    boolean nextEnforce = safetyHelperConnected || everConnectedSafetyHelper || everHadLiveGear;
-                    nowGearUnsafe = nextReverse || (nextEnforce
-                            && TelemetryOverlayModel.isGearUnsafeForOverlay(
-                                    linkEnabled, lastKnownGear, lastGearReadMs, readMono, GEAR_FRESH_MS));
                 }
 
                 if (myGen != serviceGen) break;
@@ -1084,16 +1029,11 @@ final class Hotspot {
                 if (nextReverse || nowOemCam) {
                     HotspotOverlay.preemptForSafety();
                     TelemetryOverlay.preemptForSafety();
-                } else {
-                    if (nowGearUnsafe) {
-                        // Immediate 0 ms telemetry preemption whenever the enforced gear gate turns unsafe
-                        TelemetryOverlay.preemptForSafety();
-                    } else if (wasReverse || wasOemSuppressed || wasGearUnsafe) {
-                        if (Prefs.telemetryFloating(ctx) || TelemetryOverlay.isShowing()) {
-                            TelemetryOverlay.sync(ctx);
-                        }
+                } else if (wasReverse || wasOemSuppressed) {
+                    if (Prefs.telemetryFloating(ctx) || TelemetryOverlay.isShowing()) {
+                        TelemetryOverlay.sync(ctx);
                     }
-                    if ((wasReverse || wasOemSuppressed) && current.enabled && Prefs.hotspotFloating(ctx)) {
+                    if (current.enabled && Prefs.hotspotFloating(ctx)) {
                         syncOverlay();
                     }
                 }

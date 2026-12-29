@@ -29,7 +29,7 @@ import java.util.Locale;
  * cluster; the state read back, nan when unreadable).
  */
 public final class Helper {
-    static final String VERSION = "13";
+    static final String VERSION = "14";
     private static BydFrameworkVehicle vehicle;
     private static String bindError;
     private static String token;
@@ -246,10 +246,10 @@ public final class Helper {
                                         }
                                     }
                                 } catch (Throwable ignored) {}
-                                // Authoritative activityType takes precedence over package heuristics (prevents launcher settings -> HOME)
-                                boolean isHome = actType > 0
-                                        ? actType == 2
-                                        : isHomeComponentOrFallback(pkg, cls);
+                                // HOME (2) is always Home; RECENTS (3) / ASSISTANT (4) are never Home; allow
+                                // STANDARD/UNDEFINED BYD desktop hosts while rejecting launcher settings sub-screens.
+                                boolean isHome = actType == 2
+                                        || (actType != 3 && actType != 4 && isHomeComponentOrFallback(pkg, cls));
                                 return "f1 " + (isHome ? "1 " : "0 ") + pkg.replace(' ', '_');
                             }
                             if (verifiedAnyDisplay0) return "f1 -1 -";
@@ -289,9 +289,8 @@ public final class Helper {
                                     }
                                 }
                             } catch (Throwable ignored) {}
-                            boolean isHome = actType > 0
-                                    ? actType == 2
-                                    : isHomeComponentOrFallback(pkg, cls);
+                            boolean isHome = actType == 2
+                                    || (actType != 3 && actType != 4 && isHomeComponentOrFallback(pkg, cls));
                             return "f1 " + (isHome ? "1 " : "0 ") + pkg.replace(' ', '_');
                         }
                     }
@@ -305,8 +304,9 @@ public final class Helper {
 
     private static boolean isHomeComponentOrFallback(String pkg, String cls) {
         if (pkg == null || pkg.isEmpty()) return false;
-        if (cls != null && !cls.isEmpty() && !cachedHomeComponents.isEmpty()) {
-            return cachedHomeComponents.contains(pkg + "/" + cls);
+        if (TelemetryOverlayModel.isLauncherSubScreen(cls)) return false;
+        if (cls != null && !cls.isEmpty() && cachedHomeComponents.contains(pkg + "/" + cls)) {
+            return true;
         }
         return cachedHomePkgs.contains(pkg) || TelemetryOverlayModel.isKnownLauncherPackage(pkg);
     }
@@ -328,9 +328,14 @@ public final class Helper {
                     for (int i = 0; i < list.size(); i++) {
                         android.content.pm.ResolveInfo ri = list.get(i);
                         if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null) {
-                            pkgs.add(ri.activityInfo.packageName);
+                            String pn = ri.activityInfo.packageName;
+                            pkgs.add(pn);
                             if (ri.activityInfo.name != null && !ri.activityInfo.name.isEmpty()) {
-                                comps.add(ri.activityInfo.packageName + "/" + ri.activityInfo.name);
+                                comps.add(pn + "/" + ri.activityInfo.name);
+                            }
+                            if (ri.activityInfo.targetActivity != null && !ri.activityInfo.targetActivity.isEmpty()) {
+                                String ta = ri.activityInfo.targetActivity;
+                                comps.add(pn + "/" + (ta.startsWith(".") ? pn + ta : ta));
                             }
                         }
                     }
@@ -375,14 +380,15 @@ public final class Helper {
         }
     }
 
-    /** The gearbox mode (1 = P, 4 = D), -1 when it cannot be read. */
+    /** The gearbox mode (1 = P, 2 = R, 3 = N, 4 = D, 5 = M, 6 = S), or -1 when unreadable/sentinel. */
     private static int gear() {
         try {
             if (gearbox == null) {
                 gearbox = Class.forName("android.hardware.bydauto.gearbox.BYDAutoGearboxDevice")
                         .getMethod("getInstance", Context.class).invoke(null, sysCtx);
             }
-            return ((Number) gearbox.getClass().getMethod("getGearboxAutoModeType").invoke(gearbox)).intValue();
+            int g = ((Number) gearbox.getClass().getMethod("getGearboxAutoModeType").invoke(gearbox)).intValue();
+            return TelemetryOverlayModel.isValidGear(g) ? g : -1;
         } catch (Throwable t) {
             return -1;
         }

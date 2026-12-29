@@ -342,6 +342,19 @@ public final class TelemetryOverlayTest {
         check(!unk.provisionalActive && unk.holdUntilMs == 43_200L && unk.isSuppressed(42_000L),
                 "signal ending while still unknown runs full 2.2s hold");
 
+        // Scenario 6: Unreadable gear (-1) with continuous turn-signal-off polls must NOT slide hold forever!
+        TelemetryOverlayModel.OemCameraState unkGear = TelemetryOverlayModel.OemCameraState.IDLE;
+        unkGear = TelemetryOverlayModel.stepOemCamera(unkGear, true, camCentre, 1, -1, Double.NaN, 0L, 90_000L, 2200L, 1500L);
+        check(unkGear.holdUntilMs == 92_200L && unkGear.isSuppressed(90_000L),
+                "cold start with unreadable gear (-1) applies one-time conservative 2.2s hold");
+        unkGear = TelemetryOverlayModel.stepOemCamera(unkGear, true, camCentre, 1, -1, Double.NaN, 0L, 90_150L, 2200L, 1500L);
+        eq(92_200L, unkGear.holdUntilMs, "continuous turn-off polls with gear=-1 do NOT extend hold forever");
+        unkGear = TelemetryOverlayModel.stepOemCamera(unkGear, true, camCentre, 1, -1, Double.NaN, 0L, 91_200L, 2200L, 1500L);
+        eq(92_200L, unkGear.holdUntilMs, "hold deadline stays fixed while signal stays off");
+        unkGear = TelemetryOverlayModel.stepOemCamera(unkGear, true, camCentre, 1, -1, Double.NaN, 0L, 92_250L, 2200L, 1500L);
+        check(!unkGear.isSuppressed(92_250L) && unkGear.holdUntilMs == 0L,
+                "one-time hold expires cleanly even when gearbox sensor is unreadable (-1)");
+
         // Falling-edge hold: stays active with no premature timeout while signal stays on, then holds full 2.2s after falling edge
         long holdWhileOn = TelemetryOverlayModel.nextOemCameraHoldUntil(false, true, 0L, 10_000L, 2200L);
         eq(0L, holdWhileOn, "no hold countdown while active");
@@ -533,6 +546,17 @@ public final class TelemetryOverlayTest {
         check(TelemetryOverlayModel.isGearUnsafeForOverlay(true, 255, 1000L, 1100L, 10_000L), "gear 255 stays unsafe");
         check(TelemetryOverlayModel.isGearUnsafeForOverlay(true, 24, 1000L, 1100L, 10_000L), "gear 24 stays unsafe");
         check(!TelemetryOverlayModel.isGearUnsafeForOverlay(true, 4, 1000L, 1100L, 10_000L), "fresh valid gear 4 is safe");
+
+        // 15. Launcher sub-screen filter rejects settings/picker/wallpaper activities while allowing BYD home hosts
+        check(TelemetryOverlayModel.isLauncherSubScreen("com.byd.launcher.SettingsActivity"), "launcher settings -> sub-screen");
+        check(TelemetryOverlayModel.isLauncherSubScreen("com.byd.launcher.LauncherPreferenceActivity"), "launcher preference -> sub-screen");
+        check(TelemetryOverlayModel.isLauncherSubScreen("com.byd.launcher.WallpaperPicker"), "wallpaper picker -> sub-screen");
+        check(TelemetryOverlayModel.isLauncherSubScreen("com.byd.launcher.WidgetListActivity"), "widget list -> sub-screen");
+        check(!TelemetryOverlayModel.isLauncherSubScreen("com.byd.launcher.MainActivity"), "MainActivity is not sub-screen");
+        check(!TelemetryOverlayModel.isLauncherSubScreen("com.byd.launcher.HomeActivity"), "HomeActivity is not sub-screen");
+        check(!TelemetryOverlayModel.isLauncherSubScreen("com.byd.di.launcher.DesktopActivity"), "DesktopActivity is not sub-screen");
+        check(!TelemetryOverlayModel.isLauncherSubScreen(null), "null cls is not sub-screen");
+        check(!TelemetryOverlayModel.isLauncherSubScreen(""), "empty cls is not sub-screen");
     }
 
     private static void testCalculationsAndFormatting() {

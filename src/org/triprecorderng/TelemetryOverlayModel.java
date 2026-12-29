@@ -356,6 +356,19 @@ final class TelemetryOverlayModel {
                 || "com.android.launcher3".equals(pkg);
     }
 
+    /** True when a launcher package's activity class is a settings/customization sub-screen rather than Home. */
+    static boolean isLauncherSubScreen(String cls) {
+        if (cls == null || cls.isEmpty()) return false;
+        String lower = cls.toLowerCase(Locale.US);
+        return lower.contains("setting")
+                || lower.contains("preference")
+                || lower.contains("wallpaper")
+                || lower.contains("widget")
+                || lower.contains("picker")
+                || lower.contains("about")
+                || lower.contains("permission");
+    }
+
     /**
      * Validates and parses a Helper "f1 <1|0|-1> <pkg|->" wire reply.
      * Rejects malformed tokens, whitespace injection, missing package on HOME/OTHER, or non-sentinel on UNKNOWN.
@@ -794,8 +807,8 @@ final class TelemetryOverlayModel {
                 && isSpeedHistoryContinuous(p.speedHistoryValid, p.lastSpeedSampleMs, speedSampleMs, nowMs, maxGapMs);
         boolean historyContinuous = pollContinuous && speedContinuous;
 
-        boolean nextHistoryValid = gear > 0;
-        long nextLastPollMs = gear > 0 ? nowMs : 0L;
+        boolean nextHistoryValid = true;
+        long nextLastPollMs = nowMs;
         boolean nextSpeedValid = speedFreshNow;
         long nextSpeedSampleMs = speedFreshNow ? speedSampleMs : 0L;
 

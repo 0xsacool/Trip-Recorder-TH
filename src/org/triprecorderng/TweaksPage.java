@@ -2565,7 +2565,7 @@ final class TweaksPage {
         } else if (!RecorderService.live.running) {
             telemetryState.setText(L.t("Service stopped"));
             telemetryState.setTextColor(Kit.AMBER);
-        } else if (Hotspot.isGearUnsafeForOverlay(c) || BlindSpot.isSuppressingOverlays()
+        } else if (Hotspot.isReverseGear() || BlindSpot.isSuppressingOverlays()
                 || Hotspot.isOemTurnCameraActive()) {
             telemetryState.setText(L.t("Hidden for camera safety"));
             telemetryState.setTextColor(Kit.AMBER);
